@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expandHome } from "./fs-utils.ts";
+import { normalizeLanguageSetting, type LanguageSetting } from "./i18n.ts";
 import type { RuleConfig } from "./protocol.ts";
 
 export interface CompiledRule extends RuleConfig {
@@ -29,6 +30,7 @@ export interface LoadedConfig extends AutoCompactConfig {
 
 export interface PluginSettingsInput {
   dryRun?: unknown;
+  language?: unknown;
   autoManageHook?: unknown;
   minUserTurns?: unknown;
   neonMinTokens?: unknown;
@@ -47,6 +49,7 @@ export interface PluginSettingsInput {
 
 export interface ResolvedPluginConfig {
   config: LoadedConfig;
+  language: LanguageSetting;
   autoManageHook: boolean;
   notifyOnCompact: boolean;
   configError: string | null;
@@ -204,6 +207,7 @@ export function resolveConfigFromSettings(
   const errors: string[] = [];
 
   const dryRun = asBoolean(rawSettings.dryRun, true);
+  const language = normalizeLanguageSetting(rawSettings.language);
   const autoManageHook = asBoolean(rawSettings.autoManageHook, false);
   const notifyOnCompact = asBoolean(rawSettings.notifyOnCompact, true);
   const minUserTurns = asInteger(rawSettings.minUserTurns, 2, 1);
@@ -296,6 +300,7 @@ export function resolveConfigFromSettings(
       includeWorkspaces,
       configPath: stateDir
     },
+    language,
     autoManageHook,
     notifyOnCompact,
     configError: errors.length > 0 ? errors.join("; ") : null

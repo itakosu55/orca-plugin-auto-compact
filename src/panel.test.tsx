@@ -6,6 +6,8 @@ function makeSnapshot(overrides: Partial<PluginStatusSnapshot> = {}): PluginStat
   return {
     running: true,
     dryRun: true,
+    language: "auto",
+    locale: "en",
     autoManageHook: false,
     notifyOnCompact: true,
     minUserTurns: 2,
@@ -83,19 +85,21 @@ function makeSnapshot(overrides: Partial<PluginStatusSnapshot> = {}): PluginStat
 }
 
 describe("panel.tsx", () => {
-  test("renders status, toggles dry-run, installs/uninstalls hook, and responds to worker posts", async () => {
+  test("renders status in English, toggles dry-run, installs/uninstalls hook, and responds to worker posts", async () => {
     let state = makeSnapshot();
     const host = mockHost({
+      settings: { language: "en" },
       requests: {
         status: () => state,
         refresh: () => state,
         toggleDryRun: () => {
-          state = makeSnapshot({ dryRun: !state.dryRun });
+          state = makeSnapshot({ dryRun: !state.dryRun, language: "en" });
           return state;
         },
         installHook: () => {
           state = makeSnapshot({
             dryRun: state.dryRun,
+            language: "en",
             hookActionMessage: "Installed hook into /tmp/hooks.json",
             hookStatus: {
               ...state.hookStatus,
@@ -109,6 +113,7 @@ describe("panel.tsx", () => {
         uninstallHook: () => {
           state = makeSnapshot({
             dryRun: state.dryRun,
+            language: "en",
             hookActionMessage: "Removed auto-compact from /tmp/hooks.json",
             hookStatus: {
               ...state.hookStatus,
@@ -121,7 +126,7 @@ describe("panel.tsx", () => {
       }
     });
 
-    const view = await mount(panel, { host });
+    const view = await mount(panel, { host, locale: "en-US" });
     try {
       assert.ok(view.find({ text: "DRY-RUN" }));
       assert.ok(view.find({ text: "Not Installed" }));
@@ -139,10 +144,120 @@ describe("panel.tsx", () => {
       assert.ok(view.find({ text: "Not Installed" }));
 
       // Live worker event update clears pending list
-      await view.post("status.changed", makeSnapshot({ pending: [], dryRun: false }));
+      await view.post("status.changed", makeSnapshot({ pending: [], dryRun: false, language: "en" }));
       assert.ok(view.find({ label: "Pending Timers (0)" }));
       assert.ok(view.find({ label: "No pending timers" }));
 
+      assert.deepEqual(view.errors, []);
+      assert.deepEqual(view.warnings, []);
+      assert.deepEqual(view.refusals, []);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("follows Orca env.locale when language=auto, syncs uiLocale to storage/worker, and switches languages live", async () => {
+    const receivedUiLocales: Array<string | undefined> = [];
+    let state = makeSnapshot({
+      locale: "ja",
+      recentEvents: [
+        {
+          ts: "2026-12-10T01:00:00.000Z",
+          tsMs: 1_700_000_000_000,
+          event: "stop",
+          decision: "skipped",
+          reason: "below_token_threshold",
+          conversationId: "conv-1",
+          model: "gemini-4-neon-high",
+          contextTokens: 95_000
+        }
+      ]
+    });
+
+    const host = mockHost({
+      settings: { language: "auto" },
+      requests: {
+        status: (input) => {
+          receivedUiLocales.push(input?.uiLocale);
+          return state;
+        },
+        refresh: (input) => {
+          receivedUiLocales.push(input?.uiLocale);
+          return state;
+        },
+        toggleDryRun: () => {
+          state = { ...state, dryRun: !state.dryRun };
+          return state;
+        },
+        installHook: () => {
+          state = {
+            ...state,
+            hookStatus: {
+              ...state.hookStatus,
+              status: "installed",
+              currentCommand: state.hookStatus.expectedCommand
+            }
+          };
+          return state;
+        }
+      }
+    });
+
+    const view = await mount(panel, { host, locale: "ja-JP" });
+    try {
+      assert.equal(host.data().storage.uiLocale, "ja-JP");
+      assert.deepEqual(receivedUiLocales, ["ja-JP"]);
+
+      assert.ok(view.find({ text: "ドライラン" }));
+      assert.ok(view.find({ text: "未インストール" }));
+      assert.ok(view.find({ label: "待機中のタイマー (1)" }));
+      assert.ok(view.find({ label: "待機中のコンパクションタイマー" }));
+      assert.ok(view.find({ text: /スキップ/ }));
+      assert.ok(view.find({ text: /トークンしきい値未満/ }));
+
+      await view.press({ text: "ライブに切り替え" });
+      assert.ok(view.find({ text: "ライブ" }));
+      assert.ok(view.find({ text: "ドライランに切り替え" }));
+
+      await view.press({ text: "フックをインストール" });
+      assert.ok(view.find({ text: "インストール済み" }));
+
+      // Worker pushes explicit English setting -> UI switches to English immediately
+      await view.post(
+        "status.changed",
+        makeSnapshot({
+          dryRun: false,
+          language: "en",
+          locale: "en",
+          pending: []
+        })
+      );
+      assert.ok(view.find({ text: "LIVE" }));
+      assert.ok(view.find({ label: "Pending Timers (0)" }));
+      assert.ok(view.find({ label: "No pending timers" }));
+
+      assert.deepEqual(view.errors, []);
+      assert.deepEqual(view.warnings, []);
+      assert.deepEqual(view.refusals, []);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("explicit language=ja setting overrides English env.locale", async () => {
+    const state = makeSnapshot({ language: "ja", locale: "ja" });
+    const host = mockHost({
+      settings: { language: "ja" },
+      requests: {
+        status: () => state
+      }
+    });
+
+    const view = await mount(panel, { host, locale: "en-US" });
+    try {
+      assert.ok(view.find({ text: "ドライラン" }));
+      assert.ok(view.find({ text: "未インストール" }));
+      assert.ok(view.find({ label: "待機中のタイマー (1)" }));
       assert.deepEqual(view.errors, []);
       assert.deepEqual(view.warnings, []);
       assert.deepEqual(view.refusals, []);

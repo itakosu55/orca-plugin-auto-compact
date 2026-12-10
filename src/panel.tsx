@@ -7,6 +7,7 @@ import {
   Code,
   Collapsible,
   EmptyState,
+  env,
   Heading,
   IconButton,
   KeyValue,
@@ -17,29 +18,36 @@ import {
   RelativeTime,
   Row,
   set,
+  settings,
   Spinner,
   Stack,
+  storage,
   Table,
   Text,
   type PanelContext
 } from "orca";
+import {
+  formatDecisionLabel,
+  formatDurationSeconds,
+  formatHookBadgeLabel,
+  formatReasonLabel,
+  getMessages,
+  localizeHookReason,
+  normalizeLanguageSetting,
+  resolveLocale,
+  UI_LOCALE_STORAGE_KEY,
+  type LanguageSetting,
+  type SupportedLocale
+} from "./i18n.ts";
 import type { EventLogRecord, HookInstallState, PluginStatusSnapshot } from "./protocol.ts";
 
 const statusAtom = atom<PluginStatusSnapshot | null>(null);
+const languageAtom = atom<LanguageSetting | null>(null);
 const busyAtom = atom<boolean>(false);
 const errorAtom = atom<string | null>(null);
 
-function formatDurationSeconds(totalSeconds: number): string {
-  if (totalSeconds <= 0) {
-    return "due";
-  }
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  if (mins === 0) {
-    return `${secs}s`;
-  }
-  return secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
-}
+let lastSyncedUiLocale: string | null = null;
+let panelActive = false;
 
 function formatTokens(tokens: number | undefined): string {
   if (typeof tokens !== "number" || !Number.isFinite(tokens)) {
@@ -53,17 +61,6 @@ function formatTokens(tokens: number | undefined): string {
 
 function hookBadgeTone(state: HookInstallState): "success" | "warning" {
   return state === "installed" ? "success" : "warning";
-}
-
-function hookBadgeLabel(state: HookInstallState): string {
-  switch (state) {
-    case "installed":
-      return "Installed";
-    case "pointing_elsewhere":
-      return "Pointing Elsewhere";
-    case "not_installed":
-      return "Not Installed";
-  }
 }
 
 function eventIcon(ev: EventLogRecord): "check" | "warning" | "error" | "info" | "zap" {
@@ -81,24 +78,45 @@ function eventIcon(ev: EventLogRecord): "check" | "warning" | "error" | "info" |
   }
 }
 
-function formatEventTitle(ev: EventLogRecord): string {
+function formatEventTitle(locale: SupportedLocale, ev: EventLogRecord): string {
+  const decision = formatDecisionLabel(locale, ev.decision);
   const model = ev.model ? ` · ${ev.model}` : "";
   const tokens = ev.contextTokens !== undefined ? ` (${formatTokens(ev.contextTokens)})` : "";
-  return `${ev.decision}${model}${tokens}`;
+  return `${decision}${model}${tokens}`;
 }
 
-function formatEventDescription(ev: EventLogRecord): string {
+function formatEventDescription(locale: SupportedLocale, ev: EventLogRecord): string {
+  const m = getMessages(locale);
   const parts: string[] = [];
   if (ev.reason) {
-    parts.push(ev.reason);
+    parts.push(formatReasonLabel(locale, ev.reason));
   }
   if (ev.detail) {
     parts.push(ev.detail);
   }
   if (ev.conversationId) {
-    parts.push(`conv=${ev.conversationId.slice(0, 12)}`);
+    parts.push(m.convPrefix(ev.conversationId.slice(0, 12)));
   }
   return parts.join(" · ") || ev.ts;
+}
+
+function getCurrentEnvLocale(): string | undefined {
+  return typeof env?.locale === "string" && env.locale.trim().length > 0
+    ? env.locale.trim()
+    : undefined;
+}
+
+function syncUiLocaleIfNeeded(rawLocale: string | undefined): void {
+  const trimmed = typeof rawLocale === "string" ? rawLocale.trim() : "";
+  if (!trimmed || trimmed === lastSyncedUiLocale) {
+    return;
+  }
+  lastSyncedUiLocale = trimmed;
+  if (typeof storage?.set === "function") {
+    void storage.set(UI_LOCALE_STORAGE_KEY, trimmed).catch(() => {
+      // Ignore unavailable storage errors during teardown.
+    });
+  }
 }
 
 async function runAction(
@@ -110,8 +128,13 @@ async function runAction(
   set(busyAtom, true);
   set(errorAtom, null);
   try {
-    const next = await plugin.request(name);
+    const uiLocale = getCurrentEnvLocale();
+    const next =
+      name === "status" || name === "refresh"
+        ? await plugin.request(name, uiLocale ? { uiLocale } : undefined)
+        : await plugin.request(name);
     set(statusAtom, next);
+    set(languageAtom, next.language ?? null);
   } catch (err) {
     set(errorAtom, err instanceof Error ? err.message : String(err));
   } finally {
@@ -120,16 +143,66 @@ async function runAction(
 }
 
 export function setup(ctx: PanelContext): void {
+  lastSyncedUiLocale = null;
+  panelActive = true;
+
+  ctx.subscriptions.push({
+    dispose: () => {
+      panelActive = false;
+      lastSyncedUiLocale = null;
+    }
+  });
+
+  const initialEnvLocale = getCurrentEnvLocale();
+  syncUiLocaleIfNeeded(initialEnvLocale);
+
+  if (typeof settings?.get === "function") {
+    void settings
+      .get("language")
+      .then((value) => {
+        if (!ctx.signal.aborted && value !== undefined && value !== null) {
+          set(languageAtom, normalizeLanguageSetting(value));
+        }
+      })
+      .catch(() => {
+        // Ignore unavailable settings errors in standalone mocks.
+      });
+  }
+
+  if (typeof settings?.onDidChange === "function") {
+    ctx.subscriptions.push(
+      settings.onDidChange((change) => {
+        if (change.key === "language" && typeof settings.get === "function") {
+          void settings
+            .get("language")
+            .then((value) => {
+              if (!ctx.signal.aborted) {
+                set(languageAtom, normalizeLanguageSetting(value));
+              }
+            })
+            .catch(() => {});
+        }
+      })
+    );
+  }
+
   ctx.subscriptions.push(
     plugin.on("status.changed", (next) => {
       set(statusAtom, next);
+      if (next.language) {
+        set(languageAtom, next.language);
+      }
     })
   );
+
   void plugin
-    .request("status")
+    .request("status", initialEnvLocale ? { uiLocale: initialEnvLocale } : undefined)
     .then((initial) => {
       if (!ctx.signal.aborted) {
         set(statusAtom, initial);
+        if (initial.language && read(languageAtom) === null) {
+          set(languageAtom, initial.language);
+        }
       }
     })
     .catch((err) => {
@@ -141,18 +214,34 @@ export function setup(ctx: PanelContext): void {
 
 export default function Panel() {
   const status = read(statusAtom);
+  const configuredLanguage = read(languageAtom);
   const busy = read(busyAtom);
   const rpcError = read(errorAtom);
+
+  const currentEnvLocale = getCurrentEnvLocale();
+  if (panelActive && currentEnvLocale && currentEnvLocale !== lastSyncedUiLocale) {
+    queueMicrotask(() => {
+      if (panelActive) {
+        syncUiLocaleIfNeeded(currentEnvLocale);
+      }
+    });
+  }
+
+  const effectiveSetting = configuredLanguage ?? status?.language ?? "auto";
+  const locale = resolveLocale(effectiveSetting, {
+    uiLocale: currentEnvLocale ?? status?.locale
+  });
+  const m = getMessages(locale);
 
   if (!status && !rpcError) {
     return (
       <Stack gap="md">
         <Row justify="between" align="center">
-          <Heading level={2}>Auto Compact</Heading>
-          <Spinner label="Loading Auto Compact status" />
+          <Heading level={2}>{m.pluginName}</Heading>
+          <Spinner label={m.loadingStatusLabel} />
         </Row>
         <Text muted size="sm">
-          Connecting to Auto Compact worker...
+          {m.connectingWorker}
         </Text>
       </Stack>
     );
@@ -162,17 +251,17 @@ export default function Panel() {
     <Stack gap="md">
       <Row justify="between" align="center">
         <Row gap="xs" align="center">
-          <Heading level={2}>Auto Compact</Heading>
+          <Heading level={2}>{m.pluginName}</Heading>
           {status ? (
             <Badge tone={status.dryRun ? "neutral" : "success"}>
-              {status.dryRun ? "DRY-RUN" : "LIVE"}
+              {status.dryRun ? m.modeDryRun : m.modeLive}
             </Badge>
           ) : null}
         </Row>
         <IconButton
           icon="refresh"
-          label="Refresh"
-          tooltip="Reload settings and refresh status"
+          label={m.refreshLabel}
+          tooltip={m.refreshTooltip}
           variant="ghost"
           size="sm"
           disabled={busy}
@@ -181,19 +270,19 @@ export default function Panel() {
       </Row>
 
       {rpcError ? (
-        <Callout tone="danger" title="Worker Request Failed" icon="error">
+        <Callout tone="danger" title={m.workerRequestFailed} icon="error">
           <Text size="sm">{rpcError}</Text>
         </Callout>
       ) : null}
 
       {status?.configError ? (
-        <Callout tone="warning" title="Configuration Warning" icon="warning">
+        <Callout tone="warning" title={m.configurationWarning} icon="warning">
           <Text size="sm">{status.configError}</Text>
         </Callout>
       ) : null}
 
       {status?.daemonError ? (
-        <Callout tone="danger" title="Daemon Error" icon="error">
+        <Callout tone="danger" title={m.daemonError} icon="error">
           <Text size="sm">{status.daemonError}</Text>
         </Callout>
       ) : null}
@@ -201,21 +290,17 @@ export default function Panel() {
       {status ? (
         <>
           <Card
-            title="Engine Mode"
-            description={
-              status.dryRun
-                ? "Dry-run evaluates idle sessions and logs matches without sending /compact."
-                : "Live mode sends /compact to idle sessions that meet token, turn, and TTL rules."
-            }
+            title={m.engineModeTitle}
+            description={status.dryRun ? m.engineModeDryRunDesc : m.engineModeLiveDesc}
           >
             <Stack gap="sm">
               <Row justify="between" align="center" wrap>
                 <Row gap="xs" align="center">
                   <Badge tone={status.running ? "success" : "danger"}>
-                    {status.running ? "Socket Active" : "Socket Stopped"}
+                    {status.running ? m.socketActive : m.socketStopped}
                   </Badge>
                   <Text size="xs" muted>
-                    Min turns: {status.minUserTurns}
+                    {m.minTurns(status.minUserTurns)}
                   </Text>
                 </Row>
                 <Button
@@ -226,20 +311,23 @@ export default function Panel() {
                   disabled={busy}
                   onPress={() => void runAction("toggleDryRun")}
                 >
-                  {status.dryRun ? "Switch to Live" : "Switch to Dry-Run"}
+                  {status.dryRun ? m.switchToLive : m.switchToDryRun}
                 </Button>
               </Row>
             </Stack>
           </Card>
 
-          <Card title="Antigravity Hook" description={status.hookStatus.reason}>
+          <Card
+            title={m.hookCardTitle}
+            description={localizeHookReason(locale, status.hookStatus)}
+          >
             <Stack gap="sm">
               <Row justify="between" align="center" wrap>
                 <Badge tone={hookBadgeTone(status.hookStatus.status)}>
-                  {hookBadgeLabel(status.hookStatus.status)}
+                  {formatHookBadgeLabel(locale, status.hookStatus.status)}
                 </Badge>
                 <Text size="xs" muted>
-                  Auto-manage: {status.autoManageHook ? "on" : "off"}
+                  {status.autoManageHook ? m.autoManageOn : m.autoManageOff}
                 </Text>
               </Row>
 
@@ -261,7 +349,7 @@ export default function Panel() {
                   disabled={busy}
                   onPress={() => void runAction("installHook")}
                 >
-                  Install Hook
+                  {m.installHook}
                 </Button>
                 <Button
                   size="sm"
@@ -271,31 +359,37 @@ export default function Panel() {
                   disabled={busy || status.hookStatus.status === "not_installed"}
                   onPress={() => void runAction("uninstallHook")}
                 >
-                  Uninstall Hook
+                  {m.uninstallHook}
                 </Button>
               </Row>
             </Stack>
           </Card>
 
-          <Card title="Statistics">
+          <Card title={m.statisticsTitle}>
             <KeyValue
-              label="Session and lifetime compaction counters"
+              label={m.statisticsLabel}
               items={[
-                { label: "Stops Received", value: status.stats.stopsReceived },
-                { label: "Turn Starts", value: status.stats.turnStartsReceived },
+                { label: m.stopsReceived, value: status.stats.stopsReceived },
+                { label: m.turnStarts, value: status.stats.turnStartsReceived },
                 {
-                  label: "Compacted",
-                  value: `${status.stats.compactedCount} (lifetime: ${status.lifetimeStats.compactedCount})`,
+                  label: m.compacted,
+                  value: m.counterWithLifetime(
+                    status.stats.compactedCount,
+                    status.lifetimeStats.compactedCount
+                  ),
                   tone: status.stats.compactedCount > 0 ? "success" : "neutral"
                 },
                 {
-                  label: "Dry-Run Matches",
-                  value: `${status.stats.dryRunCount} (lifetime: ${status.lifetimeStats.dryRunCount})`
+                  label: m.dryRunMatches,
+                  value: m.counterWithLifetime(
+                    status.stats.dryRunCount,
+                    status.lifetimeStats.dryRunCount
+                  )
                 },
-                { label: "Skipped", value: status.stats.skippedCount },
-                { label: "Canceled", value: status.stats.canceledCount },
+                { label: m.skipped, value: status.stats.skippedCount },
+                { label: m.canceled, value: status.stats.canceledCount },
                 {
-                  label: "Errors",
+                  label: m.errors,
                   value: status.stats.errorCount,
                   tone: status.stats.errorCount > 0 ? "danger" : "neutral"
                 }
@@ -303,22 +397,22 @@ export default function Panel() {
             />
           </Card>
 
-          <Card title={`Pending Timers (${status.pending.length})`}>
+          <Card title={m.pendingTimersTitle(status.pending.length)}>
             {status.pending.length === 0 ? (
               <EmptyState
-                title="No pending timers"
-                description="Idle Antigravity sessions matching your rules will appear here."
+                title={m.noPendingTimers}
+                description={m.noPendingTimersDesc}
                 icon="gauge"
               />
             ) : (
               <Table
-                label="Pending compaction timers"
+                label={m.pendingTimersTableLabel}
                 maxHeight="sm"
                 columns={[
-                  { key: "model", label: "Model", width: "md" },
-                  { key: "tokens", label: "Tokens", align: "end", width: "xs" },
-                  { key: "turns", label: "Turns", align: "end", width: "xs" },
-                  { key: "firesIn", label: "Fires In", align: "end", width: "xs" }
+                  { key: "model", label: m.colModel, width: "md" },
+                  { key: "tokens", label: m.colTokens, align: "end", width: "xs" },
+                  { key: "turns", label: m.colTurns, align: "end", width: "xs" },
+                  { key: "firesIn", label: m.colFiresIn, align: "end", width: "xs" }
                 ]}
                 rows={status.pending.map((item) => ({
                   key: item.conversationId,
@@ -326,27 +420,27 @@ export default function Panel() {
                     model: item.model,
                     tokens: formatTokens(item.contextTokens),
                     turns: item.userTurns,
-                    firesIn: formatDurationSeconds(item.remainingSeconds)
+                    firesIn: formatDurationSeconds(locale, item.remainingSeconds)
                   }
                 }))}
               />
             )}
           </Card>
 
-          <Card title={`Recent Events (${status.recentEvents.length})`}>
+          <Card title={m.recentEventsTitle(status.recentEvents.length)}>
             {status.recentEvents.length === 0 ? (
               <EmptyState
-                title="No events recorded yet"
-                description="Events from PreInvocation, Stop, and timer evaluation will appear here."
+                title={m.noRecentEvents}
+                description={m.noRecentEventsDesc}
                 icon="activity"
               />
             ) : (
-              <List label="Recent auto-compact events">
+              <List label={m.recentEventsListLabel}>
                 {status.recentEvents.slice(0, 15).map((ev, idx) => (
                   <ListItem
                     key={`${ev.tsMs}-${ev.decision}-${ev.conversationId ?? idx}-${idx}`}
-                    title={formatEventTitle(ev)}
-                    description={formatEventDescription(ev)}
+                    title={formatEventTitle(locale, ev)}
+                    description={formatEventDescription(locale, ev)}
                     icon={eventIcon(ev)}
                   >
                     <RelativeTime at={ev.tsMs} format="short" muted />
@@ -356,25 +450,25 @@ export default function Panel() {
             )}
           </Card>
 
-          <Collapsible title="Paths & Active Rules" defaultOpen={false}>
+          <Collapsible title={m.pathsAndRulesTitle} defaultOpen={false}>
             <Stack gap="sm">
               <KeyValue
-                label="Resolved runtime paths"
+                label={m.resolvedPathsLabel}
                 items={[
-                  { label: "State Dir", value: status.paths.stateDir, code: true },
-                  { label: "Socket", value: status.paths.socketPath, code: true },
-                  { label: "Hooks File", value: status.hookStatus.hooksPath, code: true },
-                  { label: "Orca CLI", value: status.paths.orcaCliCommand, code: true }
+                  { label: m.pathStateDir, value: status.paths.stateDir, code: true },
+                  { label: m.pathSocket, value: status.paths.socketPath, code: true },
+                  { label: m.pathHooksFile, value: status.hookStatus.hooksPath, code: true },
+                  { label: m.pathOrcaCli, value: status.paths.orcaCliCommand, code: true }
                 ]}
               />
               <Table
-                label="Active model rules"
+                label={m.activeRulesLabel}
                 maxHeight="sm"
                 columns={[
-                  { key: "name", label: "Rule", width: "sm" },
-                  { key: "pattern", label: "Pattern", width: "md" },
-                  { key: "minTokens", label: "Min Tokens", align: "end", width: "xs" },
-                  { key: "window", label: "Idle / TTL", align: "end", width: "xs" }
+                  { key: "name", label: m.colRule, width: "sm" },
+                  { key: "pattern", label: m.colPattern, width: "md" },
+                  { key: "minTokens", label: m.colMinTokens, align: "end", width: "xs" },
+                  { key: "window", label: m.colIdleTtl, align: "end", width: "xs" }
                 ]}
                 rows={status.rules.map((r) => ({
                   key: r.name,
@@ -382,7 +476,7 @@ export default function Panel() {
                     name: r.name,
                     pattern: r.modelPattern,
                     minTokens: formatTokens(r.minContextTokens),
-                    window: `${r.idleMinutes}m / ${r.maxIdleMinutes}m`
+                    window: m.ruleWindow(r.idleMinutes, r.maxIdleMinutes)
                   }
                 }))}
               />

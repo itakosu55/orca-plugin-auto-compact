@@ -24,6 +24,7 @@ describe("config", () => {
     const resolved = resolveConfigFromSettings({}, { homeDir });
 
     assert.equal(resolved.configError, null);
+    assert.equal(resolved.language, "auto");
     assert.equal(resolved.autoManageHook, false);
     assert.equal(resolved.notifyOnCompact, true);
     assert.equal(resolved.config.dryRun, true);
@@ -52,6 +53,7 @@ describe("config", () => {
     const resolved = resolveConfigFromSettings(
       {
         dryRun: false,
+        language: "ja",
         stateDir: "~/custom-plugin-state",
         includeWorkspaces: "repo-a, repo-b\nrepo-c",
         excludeWorkspaces: "secret-repo"
@@ -60,6 +62,7 @@ describe("config", () => {
     );
 
     assert.equal(resolved.config.orcaCliCommand, shimPath);
+    assert.equal(resolved.language, "ja");
     assert.equal(resolved.config.dryRun, false);
     assert.equal(resolved.config.stateDir, path.join(homeDir, "custom-plugin-state"));
     assert.equal(

@@ -11,10 +11,12 @@ Key features:
 - **Opt-in hook management (`autoManageHook: false`)**: Loading or enabling the plugin never silently modifies `~/.gemini/config/hooks.json`. Install or uninstall the hook from the Auto Compact panel, command palette, or opt in via Settings.
 - **Collision-safe defaults**: Stores its Unix socket, state, and event log under `~/.local/state/orca-plugin-auto-compact/`, separate from any standalone daemon installation.
 - **Declarative Orca dashboard & status bar**: Live view of mode (`DRY-RUN` / `LIVE`), hook status (`Installed` / `Pointing Elsewhere` / `Not Installed`), pending timers, recent events, lifetime stats, and resolved paths.
+- **Bilingual UI & notifications (`en` / `ja`)**: Defaults to `"auto"` (following Orca's UI locale with system `LC_ALL` / `LC_MESSAGES` / `LANG` fallback), or can be pinned to English or Japanese via the `language` setting.
 
 ## Architecture
 
-- [`orca-plugin.json`](orca-plugin.json): Manifest v2 (`execution: "trusted-worker"`, `pluginApi: 1`) declaring settings, commands, status bar item, declarative panel, and minimal capabilities (`settings:own`, `storage:own`, `notifications:show`).
+- [`orca-plugin.json`](orca-plugin.json): Manifest v2 (`execution: "trusted-worker"`, `pluginApi: 1`, `engines.orca: ">=1.4.274"`) declaring settings, commands, status bar item, declarative panel with an inline SVG icon (`minimize-2`), plugin listing icon ([`assets/icon.png`](assets/icon.png)), and minimal capabilities (`settings:own`, `storage:own`, `notifications:show`).
+- [`src/i18n.ts`](src/i18n.ts): English and Japanese message dictionaries and locale resolution helpers (`"auto"` / `"en"` / `"ja"`).
 - [`src/main.ts`](src/main.ts): Orca trusted-worker entrypoint (`activate` / `deactivate`) managing the `AutoCompactDaemon`, reading settings via `settings.get` + `settings.onDidChange`, persisting lifetime stats in `orca.storage`, updating the status bar, showing optional desktop notifications, and exposing panel RPC handlers.
 - [`src/panel.tsx`](src/panel.tsx): Declarative Orca components UI panel communicating with the worker via `plugin.request` and `plugin.on("status.changed")`.
 - [`scripts/hook.mjs`](scripts/hook.mjs): Pure Node ESM hook script (zero dependencies) executed by Antigravity `PreInvocation` and `Stop` hooks with `--socket <socketPath>`. Reads stdin with a 250ms bound, writes to the daemon Unix socket with a 300ms timeout, and always exits `0` with strict protojson (`{}` for `PreInvocation`, `{"decision":""}` for `Stop`).
@@ -56,6 +58,7 @@ All settings are configurable in **Orca Settings → Plugins → Auto Compact**:
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `dryRun` | boolean | `true` | Evaluates and logs candidates without sending `/compact`. |
+| `language` | string | `"auto"` | Display language (`"auto"`, `"en"`, `"ja"`). `"auto"` follows Orca UI locale (falling back to `LC_ALL` / `LC_MESSAGES` / `LANG`). |
 | `autoManageHook` | boolean | `false` | Opt-in: install hook on `activate` and remove on `deactivate`. |
 | `minUserTurns` | integer | `2` | Minimum real user turns (excluding `/compact`) required. |
 | `neonMinTokens` | integer | `150000` | Minimum context tokens for `^gemini-4-neon`. |

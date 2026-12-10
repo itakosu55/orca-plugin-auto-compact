@@ -1,3 +1,5 @@
+import type { LanguageSetting, SupportedLocale } from "./i18n.ts";
+
 export interface RuleConfig {
   name: string;
   modelPattern: string;
@@ -69,6 +71,8 @@ export interface HookStatusInfo {
 export interface PluginStatusSnapshot {
   running: boolean;
   dryRun: boolean;
+  language: LanguageSetting;
+  locale: SupportedLocale;
   autoManageHook: boolean;
   notifyOnCompact: boolean;
   minUserTurns: number;
@@ -93,11 +97,11 @@ export interface PluginStatusSnapshot {
 
 declare module "orca" {
   interface PluginRequests {
-    status: { output: PluginStatusSnapshot };
+    status: { input: { uiLocale?: string } | undefined; output: PluginStatusSnapshot };
     toggleDryRun: { output: PluginStatusSnapshot };
     installHook: { output: PluginStatusSnapshot };
     uninstallHook: { output: PluginStatusSnapshot };
-    refresh: { output: PluginStatusSnapshot };
+    refresh: { input: { uiLocale?: string } | undefined; output: PluginStatusSnapshot };
   }
   interface PluginPanelEvents {
     "status.changed": PluginStatusSnapshot;

@@ -7,8 +7,9 @@
   "license": "MIT",
   "description": "Idle auto-compaction daemon and dashboard for Antigravity sessions in Orca.",
   "repository": "https://github.com/itakosu55/orca-plugin-auto-compact",
+  "icon": "assets/icon.png",
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.274"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -23,7 +24,7 @@
       {
         "id": "status",
         "text": "Compact: DRY-RUN",
-        "icon": "zap",
+        "icon": "collapse",
         "tone": "neutral",
         "tooltip": "Auto Compact status",
         "command": "auto-compact.openPanel"
@@ -33,7 +34,11 @@
       {
         "id": "dashboard",
         "title": "Auto Compact",
-        "icon": "zap",
+        "icon": {
+          "path": "M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
         "ui": "components",
         "entry": "src/panel.tsx"
       }
@@ -63,6 +68,15 @@
         "description": "When enabled, logs and tracks compaction candidates without sending /compact to sessions.",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "language",
+        "title": "Language",
+        "description": "Display language for the Auto Compact panel, status bar, and notifications.",
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "en", "ja"],
+        "enumLabels": ["Auto (follow Orca / system)", "English", "日本語"]
       },
       {
         "key": "autoManageHook",

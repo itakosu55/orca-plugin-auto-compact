@@ -6,10 +6,50 @@ import {
 } from "./config.ts";
 import { AutoCompactDaemon, type CompactEventInfo } from "./daemon.ts";
 import { inspectHookStatus, installHook, uninstallHook } from "./hooks-installer.ts";
+import {
+  formatHookBadgeLabel,
+  getMessages,
+  localizeHookReason,
+  resolveLocale,
+  UI_LOCALE_STORAGE_KEY,
+  type SupportedLocale
+} from "./i18n.ts";
 import type { OrcaClient } from "./orca-client.ts";
 import type { LifetimeStats, PluginStatusSnapshot } from "./protocol.ts";
 
 const LIFETIME_STORAGE_KEY = "lifetimeStats";
+
+type HookActionState =
+  | { kind: "auto_installed"; hooksPath: string }
+  | { kind: "auto_install_failed"; error: string }
+  | { kind: "installed"; hooksPath: string; backupPath: string | null }
+  | { kind: "install_failed"; error: string }
+  | { kind: "uninstalled"; hooksPath: string; backupPath: string | null }
+  | { kind: "uninstall_not_found"; hooksPath: string }
+  | { kind: "uninstall_failed"; error: string };
+
+function formatHookActionState(locale: SupportedLocale, state: HookActionState | null): string | null {
+  if (!state) {
+    return null;
+  }
+  const m = getMessages(locale);
+  switch (state.kind) {
+    case "auto_installed":
+      return m.hookActionAutoInstalled(state.hooksPath);
+    case "auto_install_failed":
+      return m.hookActionAutoInstallFailed(state.error);
+    case "installed":
+      return m.hookActionInstalled(state.hooksPath, state.backupPath);
+    case "install_failed":
+      return m.hookActionInstallFailed(state.error);
+    case "uninstalled":
+      return m.hookActionUninstalled(state.hooksPath, state.backupPath);
+    case "uninstall_not_found":
+      return m.hookActionUninstallNotFound(state.hooksPath);
+    case "uninstall_failed":
+      return m.hookActionUninstallFailed(state.error);
+  }
+}
 
 function defaultLifetimeStats(): LifetimeStats {
   return {
@@ -55,6 +95,18 @@ function formatCompactTokens(tokens: number): string {
   return String(tokens);
 }
 
+function extractUiLocaleFromInput(input: unknown): string | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return null;
+  }
+  const raw = (input as Record<string, unknown>).uiLocale;
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 class AutoCompactWorkerController {
   private readonly orca: OrcaWorkerApi;
   private readonly disposables: Disposable[] = [];
@@ -63,7 +115,8 @@ class AutoCompactWorkerController {
   private daemon: AutoCompactDaemon | null = null;
   private resolved: ResolvedPluginConfig;
   private daemonError: string | null = null;
-  private hookActionMessage: string | null = null;
+  private hookActionState: HookActionState | null = null;
+  private syncedUiLocale: string | null = null;
   private lifetimeStats: LifetimeStats = defaultLifetimeStats();
   private statusTicker: ReturnType<typeof setInterval> | null = null;
   private shuttingDown = false;
@@ -81,7 +134,7 @@ class AutoCompactWorkerController {
 
   async start(): Promise<void> {
     this.shuttingDown = false;
-    await this.loadLifetimeStats();
+    await Promise.all([this.loadLifetimeStats(), this.loadUiLocaleFromStorage()]);
     const settings = await this.readSettingsSafe();
     this.resolved = resolveConfigFromSettings(settings);
     await this.ensureDaemonForConfig(this.resolved);
@@ -146,6 +199,13 @@ class AutoCompactWorkerController {
     }
   }
 
+  private getActiveLocale(): SupportedLocale {
+    return resolveLocale(this.resolved.language, {
+      uiLocale: this.syncedUiLocale,
+      env: process.env
+    });
+  }
+
   private safeLog(message: string): void {
     try {
       this.orca.log(message);
@@ -164,6 +224,45 @@ class AutoCompactWorkerController {
     } catch (err) {
       this.safeLog(`Failed to read settings: ${String(err)}`);
       return {};
+    }
+  }
+
+  private async loadUiLocaleFromStorage(): Promise<void> {
+    try {
+      const raw = await this.orca.storage.get(UI_LOCALE_STORAGE_KEY);
+      if (typeof raw === "string" && raw.trim().length > 0) {
+        this.syncedUiLocale = raw.trim();
+      }
+    } catch {
+      // Ignore storage read errors on startup.
+    }
+  }
+
+  private async reloadUiLocaleFromStorage(): Promise<void> {
+    if (this.shuttingDown) {
+      return;
+    }
+    try {
+      const raw = await this.orca.storage.get(UI_LOCALE_STORAGE_KEY);
+      const next = typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+      if (next !== this.syncedUiLocale) {
+        this.syncedUiLocale = next;
+        await this.syncUi();
+      }
+    } catch {
+      // Ignore unavailable errors during shutdown.
+    }
+  }
+
+  private async acceptUiLocaleFromRequest(input: unknown): Promise<void> {
+    const uiLocale = extractUiLocaleFromInput(input);
+    if (!uiLocale || uiLocale === this.syncedUiLocale) {
+      return;
+    }
+    this.syncedUiLocale = uiLocale;
+    if (!this.shuttingDown) {
+      void this.orca.storage.set(UI_LOCALE_STORAGE_KEY, uiLocale).catch(() => {});
+      await this.syncStatusBar();
     }
   }
 
@@ -256,10 +355,11 @@ class AutoCompactWorkerController {
       return;
     }
 
+    const m = getMessages(this.getActiveLocale());
     void this.orca.host
       .call("notifications.show", {
-        title: "Auto Compact",
-        body: `Compacted ${info.model} (${formatCompactTokens(info.contextTokens)} tokens)`
+        title: m.pluginName,
+        body: m.notificationCompactedBody(info.model, formatCompactTokens(info.contextTokens))
       })
       .catch(() => {
         // Ignore unavailable or permission rejections.
@@ -277,11 +377,12 @@ class AutoCompactWorkerController {
           socketPath: this.resolved.config.socketPath,
           backupDir: this.resolved.config.stateDir
         });
-        this.hookActionMessage = `Auto-installed hook at ${res.hooksPath}`;
+        this.hookActionState = { kind: "auto_installed", hooksPath: res.hooksPath };
       }
     } catch (err) {
-      this.hookActionMessage = `Auto-install hook failed: ${err instanceof Error ? err.message : String(err)}`;
-      this.safeLog(this.hookActionMessage);
+      const error = err instanceof Error ? err.message : String(err);
+      this.hookActionState = { kind: "auto_install_failed", error };
+      this.safeLog(`Auto-install hook failed: ${error}`);
     }
   }
 
@@ -324,11 +425,23 @@ class AutoCompactWorkerController {
       );
     }
 
+    if (typeof this.orca.storage?.onDidChange === "function") {
+      this.disposables.push(
+        this.orca.storage.onDidChange((change) => {
+          if (change.key === UI_LOCALE_STORAGE_KEY) {
+            void this.reloadUiLocaleFromStorage();
+          }
+        })
+      );
+    }
+
     this.disposables.push(
-      this.orca.panels.handle("status", async () => {
+      this.orca.panels.handle("status", async (input) => {
+        await this.acceptUiLocaleFromRequest(input);
         return this.buildStatusSnapshot();
       }),
-      this.orca.panels.handle("refresh", async () => {
+      this.orca.panels.handle("refresh", async (input) => {
+        await this.acceptUiLocaleFromRequest(input);
         await this.enqueueReload(true);
         return this.buildStatusSnapshot();
       }),
@@ -351,12 +464,16 @@ class AutoCompactWorkerController {
     this.disposables.push(
       this.orca.commands.register("auto-compact.openPanel", () => {
         const snap = this.buildStatusSnapshot();
-        const mode = snap.dryRun ? "DRY-RUN" : "LIVE";
-        return `Auto Compact (${mode}) • pending=${snap.pending.length} • hook=${snap.hookStatus.status}. Open the Auto Compact panel in the right sidebar for full controls.`;
+        const m = getMessages(snap.locale);
+        const mode = snap.dryRun ? m.modeDryRun : m.modeLive;
+        const hookLabel = formatHookBadgeLabel(snap.locale, snap.hookStatus.status);
+        return m.commandOpenPanel(mode, snap.pending.length, hookLabel);
       }),
       this.orca.commands.register("auto-compact.toggleDryRun", async () => {
         const nextDryRun = await this.toggleDryRunSetting();
-        return `Auto Compact mode switched to ${nextDryRun ? "DRY-RUN" : "LIVE"}`;
+        const m = getMessages(this.getActiveLocale());
+        const mode = nextDryRun ? m.modeDryRun : m.modeLive;
+        return m.commandToggleDryRun(mode);
       }),
       this.orca.commands.register("auto-compact.installHook", async () => {
         const message = this.performInstallHook();
@@ -387,13 +504,18 @@ class AutoCompactWorkerController {
         socketPath: this.resolved.config.socketPath,
         backupDir: this.resolved.config.stateDir
       });
-      this.hookActionMessage = res.backupPath
-        ? `Installed hook into ${res.hooksPath} (backup: ${res.backupPath})`
-        : `Installed hook into ${res.hooksPath}`;
+      this.hookActionState = {
+        kind: "installed",
+        hooksPath: res.hooksPath,
+        backupPath: res.backupPath
+      };
     } catch (err) {
-      this.hookActionMessage = `Failed to install hook: ${err instanceof Error ? err.message : String(err)}`;
+      this.hookActionState = {
+        kind: "install_failed",
+        error: err instanceof Error ? err.message : String(err)
+      };
     }
-    return this.hookActionMessage;
+    return formatHookActionState(this.getActiveLocale(), this.hookActionState) ?? "";
   }
 
   private performUninstallHook(): string {
@@ -401,22 +523,30 @@ class AutoCompactWorkerController {
       const res = uninstallHook({
         backupDir: this.resolved.config.stateDir
       });
-      this.hookActionMessage = res.removed
-        ? `Removed auto-compact from ${res.hooksPath}${res.backupPath ? ` (backup: ${res.backupPath})` : ""}`
-        : `No auto-compact entry found in ${res.hooksPath}`;
+      this.hookActionState = res.removed
+        ? { kind: "uninstalled", hooksPath: res.hooksPath, backupPath: res.backupPath }
+        : { kind: "uninstall_not_found", hooksPath: res.hooksPath };
     } catch (err) {
-      this.hookActionMessage = `Failed to uninstall hook: ${err instanceof Error ? err.message : String(err)}`;
+      this.hookActionState = {
+        kind: "uninstall_failed",
+        error: err instanceof Error ? err.message : String(err)
+      };
     }
-    return this.hookActionMessage;
+    return formatHookActionState(this.getActiveLocale(), this.hookActionState) ?? "";
   }
 
   buildStatusSnapshot(): PluginStatusSnapshot {
     const cfg = this.resolved.config;
     const nowMs = this.now();
-    const hookStatus = inspectHookStatus({
+    const locale = this.getActiveLocale();
+    const rawHookStatus = inspectHookStatus({
       socketPath: cfg.socketPath,
       backupDir: cfg.stateDir
     });
+    const hookStatus = {
+      ...rawHookStatus,
+      reason: localizeHookReason(locale, rawHookStatus)
+    };
     const pending = (this.daemon?.getPending() ?? []).map((item) => ({
       conversationId: item.conversationId,
       orcaSessionId: item.orcaSessionId,
@@ -443,12 +573,14 @@ class AutoCompactWorkerController {
     return {
       running: Boolean(this.daemon?.isRunning()),
       dryRun: cfg.dryRun,
+      language: this.resolved.language,
+      locale,
       autoManageHook: this.resolved.autoManageHook,
       notifyOnCompact: this.resolved.notifyOnCompact,
       minUserTurns: cfg.minUserTurns,
       configError: this.resolved.configError,
       daemonError: this.daemonError,
-      hookActionMessage: this.hookActionMessage,
+      hookActionMessage: formatHookActionState(locale, this.hookActionState),
       hookStatus,
       paths: {
         stateDir: cfg.stateDir,
@@ -484,39 +616,37 @@ class AutoCompactWorkerController {
       return;
     }
     const snap = snapshot ?? this.buildStatusSnapshot();
-    const modeLabel = snap.dryRun ? "DRY-RUN" : "LIVE";
-    const pendingLabel = snap.pending.length > 0 ? ` (${snap.pending.length})` : "";
+    const m = getMessages(snap.locale);
+    const modeLabel = snap.dryRun ? m.modeDryRun : m.modeLive;
     const hasError = Boolean(snap.configError || snap.daemonError);
     const hookReady = snap.hookStatus.status === "installed";
+    const hookLabel = formatHookBadgeLabel(snap.locale, snap.hookStatus.status);
 
-    let text = `Compact: ${modeLabel}${pendingLabel}`;
+    let text = m.statusBarText(modeLabel, snap.pending.length, hookReady);
     let tone: "neutral" | "accent" | "success" | "warning" | "danger" = snap.dryRun
       ? "neutral"
       : "success";
 
     if (hasError) {
-      text = `Compact: ERR`;
+      text = m.statusBarError;
       tone = "danger";
     } else if (!hookReady) {
-      text = `Compact: ${modeLabel}${pendingLabel} (No Hook)`;
       tone = "warning";
     }
 
-    const tooltip = [
-      `Auto Compact: ${modeLabel}`,
-      `Running: ${snap.running ? "yes" : "no"}`,
-      `Pending: ${snap.pending.length}`,
-      `Hook: ${snap.hookStatus.status}`,
-      hasError ? `Error: ${snap.daemonError ?? snap.configError}` : null
-    ]
-      .filter(Boolean)
-      .join(" | ");
+    const tooltip = m.statusBarTooltip({
+      mode: modeLabel,
+      running: snap.running,
+      pendingCount: snap.pending.length,
+      hookLabel,
+      error: hasError ? (snap.daemonError ?? snap.configError) : null
+    });
 
     try {
       await this.orca.host.call("statusBar.update", {
         id: "status",
         text,
-        icon: "zap",
+        icon: "collapse",
         tone,
         tooltip
       });
