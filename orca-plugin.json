@@ -1,0 +1,176 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "auto-compact",
+  "name": "Auto Compact",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Idle auto-compaction daemon and dashboard for Antigravity sessions in Orca.",
+  "repository": "https://github.com/itakosu55/orca-plugin-auto-compact",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/main.ts",
+  "capabilities": [
+    { "kind": "settings:own" },
+    { "kind": "storage:own" },
+    { "kind": "notifications:show" }
+  ],
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "Compact: DRY-RUN",
+        "icon": "zap",
+        "tone": "neutral",
+        "tooltip": "Auto Compact status",
+        "command": "auto-compact.openPanel"
+      }
+    ],
+    "panels": [
+      {
+        "id": "dashboard",
+        "title": "Auto Compact",
+        "icon": "zap",
+        "ui": "components",
+        "entry": "src/panel.tsx"
+      }
+    ],
+    "commands": [
+      {
+        "id": "auto-compact.openPanel",
+        "title": "Auto Compact: Show Status"
+      },
+      {
+        "id": "auto-compact.toggleDryRun",
+        "title": "Auto Compact: Toggle Dry-Run Mode"
+      },
+      {
+        "id": "auto-compact.installHook",
+        "title": "Auto Compact: Install Antigravity Hook"
+      },
+      {
+        "id": "auto-compact.uninstallHook",
+        "title": "Auto Compact: Uninstall Antigravity Hook"
+      }
+    ],
+    "settings": [
+      {
+        "key": "dryRun",
+        "title": "Dry-Run Mode",
+        "description": "When enabled, logs and tracks compaction candidates without sending /compact to sessions.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "autoManageHook",
+        "title": "Automatically Manage Antigravity Hook",
+        "description": "Opt-in: automatically install the auto-compact entry in ~/.gemini/config/hooks.json on activate and remove it on deactivate.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "minUserTurns",
+        "title": "Minimum User Turns",
+        "description": "Minimum real user turns (excluding /compact) before a session is eligible for compaction.",
+        "type": "integer",
+        "default": 2,
+        "minimum": 1
+      },
+      {
+        "key": "neonMinTokens",
+        "title": "Gemini 4 Neon Minimum Context Tokens",
+        "description": "Minimum input + cache read tokens required for ^gemini-4-neon models.",
+        "type": "integer",
+        "default": 150000,
+        "minimum": 0
+      },
+      {
+        "key": "neonIdleMinutes",
+        "title": "Gemini 4 Neon Idle Minutes",
+        "description": "Minutes after last planner response before compacting ^gemini-4-neon sessions.",
+        "type": "integer",
+        "default": 20,
+        "minimum": 1
+      },
+      {
+        "key": "neonMaxIdleMinutes",
+        "title": "Gemini 4 Neon Max Idle Minutes (TTL)",
+        "description": "Maximum idle minutes before a ^gemini-4-neon timer expires without compacting.",
+        "type": "integer",
+        "default": 28,
+        "minimum": 1
+      },
+      {
+        "key": "carbonMinTokens",
+        "title": "Gemini 4 Carbon Minimum Context Tokens",
+        "description": "Minimum input + cache read tokens required for ^gemini-4-carbon models.",
+        "type": "integer",
+        "default": 150000,
+        "minimum": 0
+      },
+      {
+        "key": "carbonIdleMinutes",
+        "title": "Gemini 4 Carbon Idle Minutes",
+        "description": "Minutes after last planner response before compacting ^gemini-4-carbon sessions.",
+        "type": "integer",
+        "default": 30,
+        "minimum": 1
+      },
+      {
+        "key": "carbonMaxIdleMinutes",
+        "title": "Gemini 4 Carbon Max Idle Minutes (TTL)",
+        "description": "Maximum idle minutes before a ^gemini-4-carbon timer expires without compacting.",
+        "type": "integer",
+        "default": 50,
+        "minimum": 1
+      },
+      {
+        "key": "customRulesJson",
+        "title": "Custom Rules JSON",
+        "description": "Optional JSON array of { name, modelPattern, minContextTokens, idleMinutes, maxIdleMinutes } evaluated before built-in rules.",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "[{\"name\":\"custom\",\"modelPattern\":\"^gemini-4-hydrogen\",\"minContextTokens\":150000,\"idleMinutes\":25,\"maxIdleMinutes\":40}]"
+      },
+      {
+        "key": "includeWorkspaces",
+        "title": "Include Workspaces",
+        "description": "Comma- or newline-separated workspace names, repo names, or path prefixes to allow (empty allows all).",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "excludeWorkspaces",
+        "title": "Exclude Workspaces",
+        "description": "Comma- or newline-separated workspace names, repo names, or path prefixes to skip.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "notifyOnCompact",
+        "title": "Notify on Compaction",
+        "description": "Show an Orca desktop notification when a live compaction is sent.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "orcaCliCommand",
+        "title": "Orca CLI Command Override",
+        "description": "Optional path or command name for the Orca CLI (leave blank for automatic detection).",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "stateDir",
+        "title": "State Directory Override",
+        "description": "Optional directory for daemon.sock, state.json, events.jsonl, and hook backups (defaults to ~/.local/state/orca-plugin-auto-compact).",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  }
+}
