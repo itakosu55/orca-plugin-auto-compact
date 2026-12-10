@@ -107,6 +107,31 @@ function extractUiLocaleFromInput(input: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function toStrictJsonValue(value: unknown): unknown {
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : toStrictJsonValue(item)));
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (entry !== undefined) {
+        const sanitized = toStrictJsonValue(entry);
+        if (sanitized !== undefined) {
+          out[key] = sanitized;
+        }
+      }
+    }
+    return out;
+  }
+  return undefined;
+}
+
 class AutoCompactWorkerController {
   private readonly orca: OrcaWorkerApi;
   private readonly disposables: Disposable[] = [];
@@ -549,7 +574,7 @@ class AutoCompactWorkerController {
     };
     const pending = (this.daemon?.getPending() ?? []).map((item) => ({
       conversationId: item.conversationId,
-      orcaSessionId: item.orcaSessionId,
+      orcaSessionId: item.orcaSessionId ?? null,
       model: item.model,
       ruleName: item.ruleName,
       contextTokens: item.contextTokens,
@@ -557,7 +582,9 @@ class AutoCompactWorkerController {
       anchorMs: item.anchorMs,
       fireAtMs: item.fireAtMs,
       expiresAtMs: item.expiresAtMs,
-      remainingSeconds: Math.max(0, Math.round((item.fireAtMs - nowMs) / 1000))
+      remainingSeconds: Number.isFinite(item.fireAtMs)
+        ? Math.max(0, Math.round((item.fireAtMs - nowMs) / 1000))
+        : 0
     }));
     const stats = this.daemon?.getStats() ?? {
       startedAtMs: nowMs,
@@ -570,7 +597,7 @@ class AutoCompactWorkerController {
       errorCount: 0
     };
 
-    return {
+    return toStrictJsonValue({
       running: Boolean(this.daemon?.isRunning()),
       dryRun: cfg.dryRun,
       language: this.resolved.language,
@@ -595,7 +622,7 @@ class AutoCompactWorkerController {
       recentEvents: this.daemon?.getRecentEvents(30) ?? [],
       rules: cfg.rules.map((r) => ({ ...r })),
       updatedAtMs: nowMs
-    };
+    }) as PluginStatusSnapshot;
   }
 
   private async syncUi(): Promise<void> {

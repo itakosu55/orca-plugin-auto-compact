@@ -166,6 +166,16 @@ function isObjectRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
 }
 
+function stripUndefinedFields<T extends Record<string, unknown>>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out as T;
+}
+
 async function isSocketActive(socketPath: string): Promise<boolean> {
   return new Promise((resolve) => {
     const client = net.createConnection({ path: socketPath });
@@ -253,7 +263,7 @@ export class AutoCompactDaemon {
   }
 
   getRecentEvents(limit = MAX_RECENT_EVENTS): EventLogRecord[] {
-    return this.recentEvents.slice(0, limit).map((ev) => ({ ...ev }));
+    return this.recentEvents.slice(0, limit).map((ev) => stripUndefinedFields({ ...ev }));
   }
 
   updateConfig(nextConfig: LoadedConfig): void {
@@ -349,7 +359,7 @@ export class AutoCompactDaemon {
         try {
           const parsed = JSON.parse(tail[i]!) as unknown;
           if (isObjectRecord(parsed) && typeof parsed.decision === "string") {
-            records.push(parsed as unknown as EventLogRecord);
+            records.push(stripUndefinedFields(parsed) as unknown as EventLogRecord);
           }
         } catch {
           // Ignore malformed log line.
@@ -434,11 +444,11 @@ export class AutoCompactDaemon {
 
   private appendEvent(record: Omit<EventLogRecord, "ts" | "tsMs">): void {
     const nowMs = this.now();
-    const fullRecord: EventLogRecord = {
+    const fullRecord = stripUndefinedFields({
       ts: new Date(nowMs).toISOString(),
       tsMs: nowMs,
       ...record
-    };
+    }) as EventLogRecord;
     this.recentEvents.unshift(fullRecord);
     if (this.recentEvents.length > MAX_RECENT_EVENTS) {
       this.recentEvents.length = MAX_RECENT_EVENTS;

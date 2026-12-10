@@ -97,11 +97,11 @@ export interface PluginStatusSnapshot {
 
 declare module "orca" {
   interface PluginRequests {
-    status: { input: { uiLocale?: string } | undefined; output: PluginStatusSnapshot };
+    status: { input: { uiLocale?: string } | null | undefined; output: PluginStatusSnapshot };
     toggleDryRun: { output: PluginStatusSnapshot };
     installHook: { output: PluginStatusSnapshot };
     uninstallHook: { output: PluginStatusSnapshot };
-    refresh: { input: { uiLocale?: string } | undefined; output: PluginStatusSnapshot };
+    refresh: { input: { uiLocale?: string } | null | undefined; output: PluginStatusSnapshot };
   }
   interface PluginPanelEvents {
     "status.changed": PluginStatusSnapshot;

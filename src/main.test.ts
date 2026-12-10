@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, assert, beforeEach, describe, mockHost, mountWorker, test } from "orca/testing";
@@ -26,6 +27,55 @@ function restoreEnvVar(key: string, value: string | undefined): void {
   } else {
     process.env[key] = value;
   }
+}
+
+function assertStrictJsonValue(value: unknown, pathLabel = "root"): void {
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return;
+  }
+  if (typeof value === "number") {
+    assert.equal(Number.isFinite(value), true, `${pathLabel}: expected finite number`);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      assertStrictJsonValue(value[i], `${pathLabel}[${i}]`);
+    }
+    return;
+  }
+  if (typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    assert.ok(
+      proto === Object.prototype || proto === null,
+      `${pathLabel}: expected plain object`
+    );
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      assert.notEqual(v, undefined, `${pathLabel}.${k}: must not have undefined property`);
+      assertStrictJsonValue(v, `${pathLabel}.${k}`);
+    }
+    return;
+  }
+  assert.fail(`${pathLabel}: non-JSON value of type ${typeof value}`);
+}
+
+async function sendSocketEvent(socketPath: string, payload: Record<string, unknown>): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const client = net.createConnection({ path: socketPath });
+    let buf = "";
+    client.once("error", reject);
+    client.once("connect", () => {
+      client.write(`${JSON.stringify(payload)}\n`);
+    });
+    client.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const idx = buf.indexOf("\n");
+      if (idx !== -1) {
+        const line = buf.slice(0, idx);
+        client.destroy();
+        resolve(JSON.parse(line));
+      }
+    });
+  });
 }
 
 beforeEach(() => {
@@ -385,6 +435,69 @@ describe("worker main.ts", () => {
       assert.equal(notificationCalls[1]!.body, "Compacted gemini-4-neon-high (185k tokens)");
     } finally {
       await controller.stop();
+    }
+  });
+
+  test("status and refresh always return strict JsonValue with no undefined properties even after skipped events and with omitted/null input", async () => {
+    const dir = makeTempDir();
+    const hooksPath = path.join(dir, "hooks.json");
+    fs.writeFileSync(hooksPath, JSON.stringify({}), "utf8");
+    process.env.ORCA_PLUGIN_AUTO_COMPACT_HOOKS_PATH = hooksPath;
+
+    const host = mockHost({
+      settings: {
+        dryRun: true,
+        autoManageHook: false,
+        stateDir: path.join(dir, "state")
+      }
+    });
+
+    const worker = await mountWorker(main, { host });
+    try {
+      const initial = (await worker.request("status")) as PluginStatusSnapshot;
+      assertStrictJsonValue(initial, "status(undefined)");
+
+      // Send a stop event for a missing transcript & not_fully_idle, which previously
+      // left model/contextTokens/ruleName/detail as own keys with `undefined` values in memory.
+      await sendSocketEvent(initial.paths.socketPath, {
+        event: "stop",
+        conversationId: "conv-missing",
+        transcriptPath: path.join(dir, "does-not-exist.jsonl"),
+        fullyIdle: false
+      });
+
+      const statusUndefined = (await worker.request("status", undefined)) as PluginStatusSnapshot;
+      assert.equal(statusUndefined.recentEvents.length, 1);
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(statusUndefined.recentEvents[0], "detail"),
+        false
+      );
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(statusUndefined.recentEvents[0], "model"),
+        false
+      );
+      assertStrictJsonValue(statusUndefined, "status(after-skip,undefined)");
+
+      const statusNull = (await worker.request(
+        "status",
+        null as unknown as undefined
+      )) as PluginStatusSnapshot;
+      assertStrictJsonValue(statusNull, "status(after-skip,null)");
+
+      const refreshNull = (await worker.request(
+        "refresh",
+        null as unknown as undefined
+      )) as PluginStatusSnapshot;
+      assertStrictJsonValue(refreshNull, "refresh(after-skip,null)");
+
+      for (const post of worker.posts) {
+        if (post.event === "status.changed") {
+          assertStrictJsonValue(post.payload, "post(status.changed)");
+        }
+      }
+      assert.deepEqual(worker.refusals, []);
+    } finally {
+      await worker.deactivate();
     }
   });
 });
