@@ -1,6 +1,12 @@
-# Auto Compact (`auto-compact`)
+<p align="center">
+  <img src="assets/logo.svg" width="96" height="96" alt="Auto Compact" />
+</p>
 
-An Orca `trusted-worker` plugin (no build step, zero runtime dependencies) that automatically compacts idle Antigravity sessions via `/compact` once context usage, user turn count, and idle duration thresholds are met.
+<h1 align="center">Auto Compact (<code>auto-compact</code>)</h1>
+
+<p align="center">
+  An Orca <code>trusted-worker</code> plugin (no build step, zero runtime dependencies) that automatically compacts idle Antigravity sessions via <code>/compact</code> once context usage, user turn count, and idle duration thresholds are met.
+</p>
 
 ## Overview
 
