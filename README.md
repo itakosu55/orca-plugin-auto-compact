@@ -100,11 +100,14 @@ To target additional models or override built-in thresholds, set `customRulesJso
 # Refresh Orca TypeScript definitions into .orca/types/
 orca plugin types .
 
-# Typecheck
-pnpm run typecheck
+# Typecheck (uses .orca/types/ and types/node-builtins.d.ts; no npm install required)
+tsc -p .
 
 # Validate manifest & capabilities
 orca plugin validate .
+
+# Inspect permissions and content hash
+orca plugin inspect .
 
 # Render declarative panel scenarios
 orca plugin check .

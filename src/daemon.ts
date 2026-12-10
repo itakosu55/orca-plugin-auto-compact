@@ -195,8 +195,8 @@ export class AutoCompactDaemon {
   private recentEvents: EventLogRecord[];
   private stats: DaemonStats;
   private server: net.Server | null = null;
-  private intervalTimer: NodeJS.Timeout | null = null;
-  private wakeupTimer: NodeJS.Timeout | null = null;
+  private intervalTimer: ReturnType<typeof setInterval> | null = null;
+  private wakeupTimer: ReturnType<typeof setTimeout> | null = null;
   private processingDue = false;
   private recheckRequested = false;
   private dueRunPromise: Promise<void> | null = null;
@@ -548,7 +548,7 @@ export class AutoCompactDaemon {
           }
           done();
         }, SHUTDOWN_SOCKET_DRAIN_MS);
-        drainTimer.unref();
+        (drainTimer as unknown as { unref?: () => void }).unref?.();
         srv.close(done);
       });
     }
@@ -598,7 +598,7 @@ export class AutoCompactDaemon {
     this.intervalTimer = setInterval(() => {
       this.triggerDueProcessing();
     }, intervalMs);
-    this.intervalTimer.unref();
+    (this.intervalTimer as unknown as { unref?: () => void }).unref?.();
     this.scheduleNextWakeup();
   }
 
@@ -628,7 +628,7 @@ export class AutoCompactDaemon {
       this.wakeupTimer = null;
       this.triggerDueProcessing();
     }, delayMs);
-    this.wakeupTimer.unref();
+    (this.wakeupTimer as unknown as { unref?: () => void }).unref?.();
   }
 
   private handleConnection(socket: net.Socket): void {

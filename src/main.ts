@@ -523,7 +523,7 @@ class AutoCompactWorkerController {
         void this.syncUi();
       }
     }, 30_000);
-    this.statusTicker.unref();
+    (this.statusTicker as unknown as { unref?: () => void }).unref?.();
   }
 }
 
