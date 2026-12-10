@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -91,7 +92,7 @@ export function resolveNodeBinary(): string {
 }
 
 function quoteShellArg(arg: string): string {
-  return /[\s"'\\$`]/.test(arg) ? `'${arg.replace(/'/g, `'\\''`)}'` : arg;
+  return /^[A-Za-z0-9_./:-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
 export function formatHookCommand(
@@ -104,26 +105,47 @@ export function formatHookCommand(
 
 function readHooksJsonObject(hooksPath: string): {
   exists: boolean;
+  mode: number;
   rawText: string;
   data: Record<string, unknown>;
 } {
   if (!fs.existsSync(hooksPath)) {
-    return { exists: false, rawText: "", data: {} };
+    return { exists: false, mode: 0o600, rawText: "", data: {} };
   }
+  const mode = fs.statSync(hooksPath).mode & 0o777;
   const rawText = fs.readFileSync(hooksPath, "utf8");
   const parsed: unknown = JSON.parse(rawText);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`Invalid hooks.json at ${hooksPath}: expected top-level JSON object`);
   }
-  return { exists: true, rawText, data: parsed as Record<string, unknown> };
+  return { exists: true, mode, rawText, data: parsed as Record<string, unknown> };
 }
 
 function writeBackup(rawText: string, backupDir: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const backupPath = path.join(backupDir, `hooks.json.bak.${stamp}`);
-  ensureParentDir(backupPath);
-  fs.writeFileSync(backupPath, rawText, { encoding: "utf8", mode: 0o600 });
-  return backupPath;
+  ensureParentDir(path.join(backupDir, "placeholder"));
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const suffix = `${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+    const backupPath = path.join(backupDir, `hooks.json.bak.${stamp}.${suffix}`);
+    try {
+      const fd = fs.openSync(
+        backupPath,
+        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+        0o600
+      );
+      try {
+        fs.writeSync(fd, rawText);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return backupPath;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw err;
+      }
+    }
+  }
+  throw new Error(`Failed to allocate unique backup filename in ${backupDir}`);
 }
 
 function extractFirstHookCommand(section: unknown, eventName: "PreInvocation" | "Stop"): string | null {
@@ -208,7 +230,7 @@ function commandMatchesTarget(
     return false;
   }
   const words = splitShellWords(command);
-  if (words.length < 4) {
+  if (words.length < 3) {
     return false;
   }
   const scriptArg = words[1];
@@ -303,7 +325,7 @@ export function installHook(options: HookPathOptions = {}): InstallHookResult {
   const socketPath = options.socketPath ?? getDefaultSocketPath();
   const timeout = options.timeoutSeconds ?? 5;
 
-  const { exists, rawText, data } = readHooksJsonObject(hooksPath);
+  const { exists, mode, rawText, data } = readHooksJsonObject(hooksPath);
   const backupPath = exists ? writeBackup(rawText, backupDir) : null;
 
   const command = formatHookCommand(nodeBinary, hookScriptPath, socketPath);
@@ -324,7 +346,7 @@ export function installHook(options: HookPathOptions = {}): InstallHookResult {
     ]
   };
 
-  atomicWriteFile(hooksPath, `${JSON.stringify(data, null, 2)}\n`, 0o644);
+  atomicWriteFile(hooksPath, `${JSON.stringify(data, null, 2)}\n`, mode);
   return { hooksPath, backupPath, command };
 }
 
@@ -332,7 +354,7 @@ export function uninstallHook(options: Pick<HookPathOptions, "hooksPath" | "back
   const hooksPath = options.hooksPath ?? getDefaultHooksPath();
   const backupDir = options.backupDir ?? getDefaultBackupDir();
 
-  const { exists, rawText, data } = readHooksJsonObject(hooksPath);
+  const { exists, mode, rawText, data } = readHooksJsonObject(hooksPath);
   if (!exists) {
     return { hooksPath, backupPath: null, removed: false };
   }
@@ -344,6 +366,6 @@ export function uninstallHook(options: Pick<HookPathOptions, "hooksPath" | "back
 
   const backupPath = writeBackup(rawText, backupDir);
   delete data[HOOK_TOP_LEVEL_KEY];
-  atomicWriteFile(hooksPath, `${JSON.stringify(data, null, 2)}\n`, 0o644);
+  atomicWriteFile(hooksPath, `${JSON.stringify(data, null, 2)}\n`, mode);
   return { hooksPath, backupPath, removed: true };
 }

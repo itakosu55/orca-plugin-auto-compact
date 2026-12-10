@@ -35,7 +35,7 @@ describe("hooks-installer", () => {
     const dir = makeTempDir();
     const hooksPath = path.join(dir, "hooks.json");
     const backupDir = path.join(dir, "backups");
-    const socketPath = path.join(dir, "state dir", "daemon.sock");
+    const socketPath = path.join(dir, "team;west", "daemon.sock");
     const hookScriptPath = path.join(dir, "plugin root", "scripts", "hook.mjs");
     const existing = {
       "orca-status": {
@@ -43,7 +43,11 @@ describe("hooks-installer", () => {
         Stop: [{ type: "command", command: "/bin/sh -c 'echo {\"decision\":\"\"}'", timeout: 10 }]
       }
     };
-    fs.writeFileSync(hooksPath, `${JSON.stringify(existing, null, 2)}\n`, "utf8");
+    fs.writeFileSync(hooksPath, `${JSON.stringify(existing, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600
+    });
+    fs.chmodSync(hooksPath, 0o600);
 
     const beforeStatus = inspectHookStatus({
       hooksPath,
@@ -70,6 +74,7 @@ describe("hooks-installer", () => {
 
     const updated = JSON.parse(fs.readFileSync(hooksPath, "utf8")) as Record<string, unknown>;
     assert.deepEqual(updated["orca-status"], existing["orca-status"]);
+    assert.equal(fs.statSync(hooksPath).mode & 0o777, 0o600);
     const expectedCmd = `/usr/bin/node '${hookScriptPath}' --socket '${socketPath}'`;
     assert.deepEqual(updated[HOOK_TOP_LEVEL_KEY], {
       PreInvocation: [{ type: "command", command: expectedCmd, timeout: 5 }],
@@ -83,6 +88,34 @@ describe("hooks-installer", () => {
       socketPath
     });
     assert.equal(installedStatus.status, "installed");
+
+    // Verify 3-word --socket=path form is also recognized as installed
+    const equalsCmd = `/usr/bin/node '${hookScriptPath}' --socket='${socketPath}'`;
+    updated[HOOK_TOP_LEVEL_KEY] = {
+      PreInvocation: [{ type: "command", command: equalsCmd, timeout: 5 }],
+      Stop: [{ type: "command", command: equalsCmd, timeout: 5 }]
+    };
+    fs.writeFileSync(hooksPath, `${JSON.stringify(updated, null, 2)}\n`, "utf8");
+    const equalsStatus = inspectHookStatus({
+      hooksPath,
+      nodeBinary: "/usr/bin/node",
+      hookScriptPath,
+      socketPath
+    });
+    assert.equal(equalsStatus.status, "installed");
+
+    // Verify rapid second install produces a distinct backup without overwriting the first
+    const secondRes = installHook({
+      hooksPath,
+      backupDir,
+      nodeBinary: "/usr/bin/node",
+      hookScriptPath,
+      socketPath
+    });
+    assert.ok(secondRes.backupPath);
+    assert.notEqual(secondRes.backupPath, res.backupPath);
+    assert.equal(fs.existsSync(res.backupPath), true);
+    assert.equal(fs.existsSync(secondRes.backupPath), true);
 
     const differentSocketStatus = inspectHookStatus({
       hooksPath,

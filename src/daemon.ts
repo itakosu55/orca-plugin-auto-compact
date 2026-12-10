@@ -97,17 +97,10 @@ function isPidAlive(pid: number): boolean {
 async function acquireStartupLock(lockPath: string): Promise<() => void> {
   const maxAttempts = 20;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const tmpLockPath = `${lockPath}.tmp.${process.pid}.${crypto.randomUUID()}`;
     try {
-      const fd = fs.openSync(
-        lockPath,
-        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-        0o600
-      );
-      try {
-        fs.writeSync(fd, `${process.pid}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
+      fs.writeFileSync(tmpLockPath, `${process.pid}\n`, { encoding: "utf8", mode: 0o600 });
+      fs.linkSync(tmpLockPath, lockPath);
       return () => {
         try {
           fs.rmSync(lockPath, { force: true });
@@ -123,8 +116,15 @@ async function acquireStartupLock(lockPath: string): Promise<() => void> {
       try {
         const content = fs.readFileSync(lockPath, "utf8").trim();
         const pid = Number.parseInt(content, 10);
-        if (Number.isInteger(pid) && pid > 0 && !isPidAlive(pid)) {
-          stale = true;
+        if (Number.isInteger(pid) && pid > 0) {
+          if (!isPidAlive(pid)) {
+            stale = true;
+          }
+        } else if (content.length === 0) {
+          const stat = fs.statSync(lockPath);
+          if (Date.now() - stat.mtimeMs > 2000) {
+            stale = true;
+          }
         }
       } catch {
         // Lock might have just been removed or is unreadable.
@@ -138,6 +138,12 @@ async function acquireStartupLock(lockPath: string): Promise<() => void> {
         }
       }
       await new Promise((r) => setTimeout(r, 50));
+    } finally {
+      try {
+        fs.rmSync(tmpLockPath, { force: true });
+      } catch {
+        // Ignore temp lock cleanup errors.
+      }
     }
   }
   throw new Error(`Timed out waiting for startup lock at ${lockPath}`);
@@ -216,8 +222,8 @@ export class AutoCompactDaemon {
     this.onStateChange = options.onStateChange;
     this.onCompacted = options.onCompacted;
     this.onDryRunMatch = options.onDryRunMatch;
-    this.state = this.loadState();
-    this.recentEvents = this.loadRecentEvents();
+    this.state = emptyState();
+    this.recentEvents = [];
     this.stats = {
       startedAtMs: this.now(),
       stopsReceived: 0,
@@ -481,6 +487,8 @@ export class AutoCompactDaemon {
         fs.rmSync(socketPath, { force: true });
       }
 
+      this.state = this.loadState();
+      this.recentEvents = this.loadRecentEvents();
       this.server = net.createServer((socket) => this.handleConnection(socket));
 
       await new Promise<void>((resolve, reject) => {
@@ -531,6 +539,20 @@ export class AutoCompactDaemon {
       this.wakeupTimer = null;
     }
 
+    if (this.dueRunPromise) {
+      try {
+        await this.dueRunPromise;
+      } catch {
+        // Already logged inside processDueTimers.
+      }
+    }
+
+    try {
+      this.saveState();
+    } catch (err) {
+      this.log("error", `Failed to save state on shutdown: ${String(err)}`);
+    }
+
     if (this.server) {
       const srv = this.server;
       this.server = null;
@@ -551,31 +573,6 @@ export class AutoCompactDaemon {
         (drainTimer as unknown as { unref?: () => void }).unref?.();
         srv.close(done);
       });
-    }
-
-    if (this.dueRunPromise) {
-      try {
-        await this.dueRunPromise;
-      } catch {
-        // Already logged inside processDueTimers.
-      }
-    }
-
-    try {
-      this.saveState();
-    } catch (err) {
-      this.log("error", `Failed to save state on shutdown: ${String(err)}`);
-    }
-
-    try {
-      if (fs.existsSync(this.config.socketPath)) {
-        const stat = fs.lstatSync(this.config.socketPath);
-        if (stat.isSocket()) {
-          fs.rmSync(this.config.socketPath, { force: true });
-        }
-      }
-    } catch (err) {
-      this.log("warn", `Failed to remove socket on shutdown: ${String(err)}`);
     }
 
     this.log("info", "Daemon stopped cleanly");
@@ -632,7 +629,7 @@ export class AutoCompactDaemon {
   }
 
   private handleConnection(socket: net.Socket): void {
-    let buffer = "";
+    let byteBuffer: Buffer = Buffer.from("", "utf8");
     let closed = false;
     this.activeSockets.add(socket);
     socket.once("close", () => {
@@ -659,29 +656,29 @@ export class AutoCompactDaemon {
 
     socket.on("data", (chunk: Buffer) => {
       if (closed) return;
-      buffer += chunk.toString("utf8");
-      if (Buffer.byteLength(buffer, "utf8") > MAX_SOCKET_LINE_BYTES) {
+      byteBuffer = byteBuffer.length === 0 ? chunk : Buffer.concat([byteBuffer, chunk]);
+      if (byteBuffer.length > MAX_SOCKET_LINE_BYTES) {
         sendJson({ ok: false, error: "Payload exceeds maximum size" });
         closed = true;
         socket.end();
         return;
       }
 
-      let newlineIdx = buffer.indexOf("\n");
+      let newlineIdx = byteBuffer.indexOf(0x0a);
       while (newlineIdx !== -1) {
-        const line = buffer.slice(0, newlineIdx).trim();
-        buffer = buffer.slice(newlineIdx + 1);
+        const line = byteBuffer.subarray(0, newlineIdx).toString("utf8").trim();
+        byteBuffer = byteBuffer.subarray(newlineIdx + 1);
         if (line.length > 0) {
           dispatchLine(line);
         }
-        newlineIdx = buffer.indexOf("\n");
+        newlineIdx = byteBuffer.indexOf(0x0a);
       }
     });
 
     socket.on("end", () => {
-      const rem = buffer.trim();
+      const rem = byteBuffer.toString("utf8").trim();
       if (rem.length > 0 && !closed) {
-        buffer = "";
+        byteBuffer = Buffer.from("", "utf8");
         dispatchLine(rem);
       }
     });
@@ -746,40 +743,44 @@ export class AutoCompactDaemon {
 
     this.bumpTurnGeneration(convId, orcaId);
 
-    let canceledKey: string | null = null;
-    if (convId && this.state.pending[convId]) {
-      canceledKey = convId;
-    } else if (orcaId) {
-      for (const [key, item] of Object.entries(this.state.pending)) {
-        if (item.orcaSessionId === orcaId) {
-          canceledKey = key;
-          break;
-        }
+    const matchedKeys: string[] = [];
+    for (const [key, item] of Object.entries(this.state.pending)) {
+      if ((convId && key === convId) || (orcaId && item.orcaSessionId === orcaId)) {
+        matchedKeys.push(key);
       }
     }
 
-    if (canceledKey) {
-      const removed = this.state.pending[canceledKey]!;
-      delete this.state.pending[canceledKey];
-      const saved = this.trySaveStateNoRollback(`turn_start_cancel:${canceledKey}`);
+    if (matchedKeys.length > 0) {
+      const removedItems: PendingTimerState[] = [];
+      for (const key of matchedKeys) {
+        const removed = this.state.pending[key];
+        if (removed) {
+          removedItems.push(removed);
+          delete this.state.pending[key];
+        }
+      }
+      const saved = this.trySaveStateNoRollback(`turn_start_cancel:${matchedKeys.join(",")}`);
       this.scheduleNextWakeup();
-      this.stats.canceledCount += 1;
-      this.appendEvent({
-        event: "turn_start",
-        decision: "canceled_by_new_turn",
-        conversationId: removed.conversationId,
-        orcaSessionId: removed.orcaSessionId,
-        model: removed.model,
-        contextTokens: removed.contextTokens,
-        userTurns: removed.userTurns,
-        ruleName: removed.ruleName,
-        dryRun: this.config.dryRun
-      });
+      this.stats.canceledCount += removedItems.length;
+      for (const removed of removedItems) {
+        this.appendEvent({
+          event: "turn_start",
+          decision: "canceled_by_new_turn",
+          conversationId: removed.conversationId,
+          orcaSessionId: removed.orcaSessionId,
+          model: removed.model,
+          contextTokens: removed.contextTokens,
+          userTurns: removed.userTurns,
+          ruleName: removed.ruleName,
+          dryRun: this.config.dryRun
+        });
+      }
       this.emitStateChange();
       return {
         ok: true,
         canceled: true,
-        conversationId: removed.conversationId,
+        conversationId: removedItems[0]?.conversationId,
+        canceledCount: removedItems.length,
         persisted: saved
       };
     }
@@ -835,18 +836,19 @@ export class AutoCompactDaemon {
       nowMs,
       workspacePaths,
       requireKnownWorkspace: !orcaSessionId,
+      deferUnmatchedInclude: Boolean(orcaSessionId),
       sessionState
     });
 
     if (evaluation.action === "skip") {
+      let persistFailed = false;
       if (this.state.pending[conversationId]) {
-        const saved = this.commitStateMutation(conversationId, () => {
-          delete this.state.pending[conversationId];
-        });
-        if (!saved) {
-          return { ok: false, error: "Failed to persist timer removal" };
-        }
+        delete this.state.pending[conversationId];
+        const saved = this.trySaveStateNoRollback(`stop_skip_cancel:${conversationId}`);
         this.scheduleNextWakeup();
+        if (!saved) {
+          persistFailed = true;
+        }
       }
       this.stats.skippedCount += 1;
       this.appendEvent({
@@ -863,6 +865,9 @@ export class AutoCompactDaemon {
         dryRun: this.config.dryRun
       });
       this.emitStateChange();
+      if (persistFailed) {
+        return { ok: false, error: "Failed to persist timer removal" };
+      }
       return { ok: true, decision: "skipped", reason: evaluation.reason };
     }
 
@@ -974,11 +979,14 @@ export class AutoCompactDaemon {
       return;
     }
 
-    if (transcript.lastPlanner.stepIndex !== item.lastPlannerStepIndex) {
+    if (
+      transcript.lastPlanner.stepIndex !== item.lastPlannerStepIndex ||
+      transcript.lastUserInputStepIndex !== item.lastUserInputStepIndex
+    ) {
       this.removePendingIfSameAndLogSkip(
         item,
         "transcript_advanced",
-        `expected step ${item.lastPlannerStepIndex}, found ${transcript.lastPlanner.stepIndex}`
+        `expected planner=${item.lastPlannerStepIndex}/user=${item.lastUserInputStepIndex}, found planner=${transcript.lastPlanner.stepIndex}/user=${transcript.lastUserInputStepIndex}`
       );
       return;
     }
@@ -990,6 +998,7 @@ export class AutoCompactDaemon {
       nowMs: preEvalNowMs,
       workspacePaths: item.workspacePaths,
       requireKnownWorkspace: !item.orcaSessionId,
+      deferUnmatchedInclude: Boolean(item.orcaSessionId),
       sessionState
     });
 
@@ -1051,15 +1060,38 @@ export class AutoCompactDaemon {
       return;
     }
 
-    // Re-evaluate against active config & current clock after Orca CLI lookup.
+    // Re-read transcript and re-evaluate against active config & clock after Orca CLI lookup.
+    const latestTranscript = await parseTranscript(item.transcriptPath);
+    if (!this.running || this.shuttingDown || !this.isSamePending(item)) {
+      return;
+    }
+
+    if (!latestTranscript.exists || !latestTranscript.lastPlanner) {
+      this.removePendingIfSameAndLogSkip(item, "transcript_missing_or_empty");
+      return;
+    }
+
+    if (
+      latestTranscript.lastPlanner.stepIndex !== item.lastPlannerStepIndex ||
+      latestTranscript.lastUserInputStepIndex !== item.lastUserInputStepIndex
+    ) {
+      this.removePendingIfSameAndLogSkip(
+        item,
+        "transcript_advanced",
+        `expected planner=${item.lastPlannerStepIndex}/user=${item.lastUserInputStepIndex}, found planner=${latestTranscript.lastPlanner.stepIndex}/user=${latestTranscript.lastUserInputStepIndex}`
+      );
+      return;
+    }
+
     const execNowMs = this.now();
-    const postLookupEval = evaluateTranscript(transcript, this.config, {
+    const postLookupEval = evaluateTranscript(latestTranscript, this.config, {
       fullyIdle: item.fullyIdle,
       nowMs: execNowMs,
       workspace: resolvedWorkspace,
       repo: resolvedRepo,
       workspacePaths: item.workspacePaths,
       requireKnownWorkspace: true,
+      deferUnmatchedInclude: false,
       sessionState: this.state.sessions[item.conversationId] ?? null
     });
 
@@ -1200,17 +1232,14 @@ export class AutoCompactDaemon {
     if (!this.isSamePending(item)) {
       return;
     }
-    this.commitStateMutation(item.conversationId, () => {
-      if (!this.isSamePending(item)) {
-        return;
-      }
-      this.state.pending[item.conversationId] = {
-        ...item,
-        ruleName,
-        fireAtMs,
-        expiresAtMs
-      };
-    });
+    this.state.pending[item.conversationId] = {
+      ...item,
+      ruleName,
+      fireAtMs,
+      expiresAtMs
+    };
+    this.trySaveStateNoRollback(`reschedule:${item.conversationId}`);
+    this.scheduleNextWakeup();
     this.emitStateChange();
   }
 

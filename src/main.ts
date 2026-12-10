@@ -114,6 +114,11 @@ class AutoCompactWorkerController {
       }
     }
 
+    await Promise.race([
+      this.reloadQueue,
+      new Promise<void>((resolve) => setTimeout(resolve, 1000))
+    ]);
+
     if (this.resolved.autoManageHook) {
       try {
         const status = inspectHookStatus({
@@ -198,6 +203,10 @@ class AutoCompactWorkerController {
     if (prev) {
       this.daemon = null;
       await prev.stop();
+    }
+
+    if (this.shuttingDown) {
+      return;
     }
 
     const daemon = new AutoCompactDaemon({
@@ -289,6 +298,9 @@ class AutoCompactWorkerController {
         }
         this.resolved = resolveConfigFromSettings(settings);
         await this.ensureDaemonForConfig(this.resolved);
+        if (this.shuttingDown) {
+          return;
+        }
         if (
           this.resolved.autoManageHook &&
           (forceHookCheck || !prevAutoManage)

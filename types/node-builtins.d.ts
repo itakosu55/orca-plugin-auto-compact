@@ -14,6 +14,8 @@ declare namespace NodeJS {
 
 declare interface Buffer extends Uint8Array {
   toString(encoding?: string): string;
+  indexOf(value: number, byteOffset?: number): number;
+  subarray(start?: number, end?: number): Buffer;
 }
 
 declare const Buffer: {
@@ -35,6 +37,8 @@ declare const process: {
 
 declare module "node:fs" {
   export interface Stats {
+    mode: number;
+    mtimeMs: number;
     isFile(): boolean;
     isDirectory(): boolean;
     isSocket(): boolean;
@@ -64,6 +68,7 @@ declare module "node:fs" {
   export function writeSync(fd: number, data: string): number;
   export function closeSync(fd: number): void;
   export function chmodSync(path: string, mode: number): void;
+  export function linkSync(existingPath: string, newPath: string): void;
   export function renameSync(oldPath: string, newPath: string): void;
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
   export function mkdtempSync(prefix: string): string;
@@ -87,6 +92,7 @@ declare module "node:path" {
   export const delimiter: string;
   export function join(...paths: string[]): string;
   export function resolve(...paths: string[]): string;
+  export function isAbsolute(p: string): boolean;
   export function dirname(p: string): string;
   export function basename(p: string): string;
 }
@@ -111,7 +117,7 @@ declare module "node:readline" {
 declare module "node:net" {
   export class Socket {
     readonly destroyed: boolean;
-    write(data: string): boolean;
+    write(data: string | Uint8Array): boolean;
     end(data?: string): this;
     destroy(): this;
     on(event: "data", listener: (chunk: Buffer) => void): this;

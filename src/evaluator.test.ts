@@ -169,6 +169,31 @@ describe("evaluateTranscript", () => {
     if (strictUnknown.action === "skip") {
       assert.equal(strictUnknown.reason, "workspace_not_included");
     }
+
+    const normalizedExcluded = evaluateTranscript(
+      makeTranscript(),
+      makeConfig({ excludeWorkspaces: "/tmp/work/private" }),
+      {
+        fullyIdle: true,
+        nowMs: anchorMs + 25 * 60_000,
+        workspacePaths: ["/tmp/work/./private/project"]
+      }
+    );
+    assert.equal(normalizedExcluded.action, "skip");
+    if (normalizedExcluded.action === "skip") {
+      assert.equal(normalizedExcluded.reason, "workspace_excluded");
+    }
+
+    const distinctPrefix = evaluateTranscript(
+      makeTranscript(),
+      makeConfig({ excludeWorkspaces: "/tmp/work/private" }),
+      {
+        fullyIdle: true,
+        nowMs: anchorMs + 25 * 60_000,
+        workspacePaths: ["/tmp/work/private-other/project"]
+      }
+    );
+    assert.equal(distinctPrefix.action, "fire");
   });
 
   test("returns schedule before idleMinutes, fire within [idleMinutes, maxIdleMinutes], and stale_past_ttl after", () => {

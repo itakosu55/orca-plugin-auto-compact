@@ -15,6 +15,7 @@ export interface EvaluationContext {
   repo?: string | null;
   workspacePaths?: string[];
   requireKnownWorkspace?: boolean;
+  deferUnmatchedInclude?: boolean;
   sessionState?: SessionCompactionState | null;
 }
 
@@ -47,6 +48,12 @@ export type EvaluationResult =
       anchorMs: number;
     };
 
+function normalizeRulePath(value: string): string {
+  const trimmed = value.trim();
+  const resolved = path.isAbsolute(trimmed) ? path.resolve(trimmed) : trimmed;
+  return resolved.length > 1 && resolved.endsWith(path.sep) ? resolved.slice(0, -1) : resolved;
+}
+
 function matchesWorkspaceRule(
   ruleEntry: string,
   candidates: string[],
@@ -56,14 +63,12 @@ function matchesWorkspaceRule(
   if (!normalizedRule) {
     return false;
   }
-  if (candidates.includes(normalizedRule)) {
+  const cleanPrefix = normalizeRulePath(normalizedRule);
+  if (candidates.includes(normalizedRule) || candidates.includes(cleanPrefix)) {
     return true;
   }
-  const cleanPrefix = normalizedRule.endsWith(path.sep)
-    ? normalizedRule.slice(0, -1)
-    : normalizedRule;
   for (const wp of workspacePaths) {
-    const cleanWp = wp.endsWith(path.sep) ? wp.slice(0, -1) : wp;
+    const cleanWp = normalizeRulePath(wp);
     if (cleanWp === cleanPrefix || cleanWp.startsWith(`${cleanPrefix}${path.sep}`)) {
       return true;
     }
@@ -72,10 +77,15 @@ function matchesWorkspaceRule(
 }
 
 export function checkWorkspaceFilter(
-  ctx: Pick<EvaluationContext, "workspace" | "repo" | "workspacePaths" | "requireKnownWorkspace">,
+  ctx: Pick<
+    EvaluationContext,
+    "workspace" | "repo" | "workspacePaths" | "requireKnownWorkspace" | "deferUnmatchedInclude"
+  >,
   config: Pick<LoadedConfig, "excludeWorkspaces" | "includeWorkspaces">
 ): { allowed: true } | { allowed: false; reason: "workspace_excluded" | "workspace_not_included"; detail: string } {
-  const workspacePaths = (ctx.workspacePaths ?? []).filter((p) => typeof p === "string" && p.length > 0);
+  const workspacePaths = (ctx.workspacePaths ?? [])
+    .filter((p) => typeof p === "string" && p.trim().length > 0)
+    .map((p) => normalizeRulePath(p));
   const candidates: string[] = [];
 
   if (ctx.workspace && ctx.workspace.trim().length > 0) {
@@ -118,6 +128,9 @@ export function checkWorkspaceFilter(
       matchesWorkspaceRule(entry, candidates, workspacePaths)
     );
     if (!included) {
+      if (ctx.deferUnmatchedInclude) {
+        return { allowed: true };
+      }
       return {
         allowed: false,
         reason: "workspace_not_included",

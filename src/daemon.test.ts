@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, assert, describe, test } from "orca/testing";
@@ -404,6 +405,7 @@ describe("AutoCompactDaemon", () => {
       orcaClient: fakeOrca,
       logger: () => {}
     });
+    activeDaemons.push(daemonA);
     await daemonA.start();
 
     const transcriptPath = makeTranscriptFile(dir, "persist.jsonl", {
@@ -454,5 +456,163 @@ describe("AutoCompactDaemon", () => {
     });
     await assert.rejects(() => daemon.start(), /Refusing to remove non-socket file/);
     assert.equal(fs.readFileSync(cfg.socketPath, "utf8"), "do not delete me");
+  });
+
+  test("decodes split multi-byte UTF-8 chunks, cancels all timers per session, defers include until Orca lookup, and detects post-lookup user input", async () => {
+    const dir = makeTempDir();
+    let nowMs = 1_700_000_000_000;
+    const cfg = resolveConfigFromSettings(
+      {
+        dryRun: false,
+        neonIdleMinutes: 1,
+        neonMaxIdleMinutes: 10,
+        includeWorkspaces: "allowed-repo",
+        stateDir: dir
+      },
+      { homeDir: dir, checkIntervalSeconds: 5 }
+    ).config;
+
+    const utf8Subdir = path.join(dir, "café");
+    fs.mkdirSync(utf8Subdir, { recursive: true });
+    const tInclude = makeTranscriptFile(utf8Subdir, "include.jsonl", { createdAtMs: nowMs });
+    const tRace = makeTranscriptFile(utf8Subdir, "race.jsonl", { createdAtMs: nowMs });
+
+    class LookupMutatingOrcaClient extends FakeOrcaClient {
+      override async getSessionState(orcaSessionId: string): Promise<OrcaSessionStateResult> {
+        if (orcaSessionId === "sess-race") {
+          // Simulate a user input written during Orca CLI lookup without changing lastPlanner.stepIndex
+          const existing = fs.readFileSync(tRace, "utf8");
+          fs.writeFileSync(
+            tRace,
+            `${existing}${JSON.stringify({
+              step_index: 99,
+              type: "USER_INPUT",
+              created_at: new Date(nowMs + 5000).toISOString(),
+              content: "<USER_REQUEST>\nNew turn mid-lookup\n</USER_REQUEST>"
+            })}\n`,
+            "utf8"
+          );
+        }
+        return super.getSessionState(orcaSessionId);
+      }
+    }
+
+    const fakeOrca = new LookupMutatingOrcaClient();
+    fakeOrca.states.set("sess-shared", {
+      found: true,
+      kind: "chat",
+      state: "done",
+      workspace: "feature-a",
+      repo: "allowed-repo",
+      updatedAt: nowMs,
+      terminalHandle: null
+    });
+    fakeOrca.states.set("sess-race", {
+      found: true,
+      kind: "chat",
+      state: "done",
+      workspace: "feature-a",
+      repo: "allowed-repo",
+      updatedAt: nowMs,
+      terminalHandle: null
+    });
+
+    const daemon = new AutoCompactDaemon({
+      config: cfg,
+      orcaClient: fakeOrca,
+      now: () => nowMs,
+      logger: () => {}
+    });
+    activeDaemons.push(daemon);
+    await daemon.start();
+
+    // Send Stop over raw Unix socket split mid-UTF-8 byte of 'é' (0xc3 0xa9)
+    const payloadBuf = Buffer.from(
+      `${JSON.stringify({
+        event: "stop",
+        conversationId: "conv-utf8",
+        transcriptPath: tInclude,
+        orcaSessionId: "sess-shared",
+        workspacePaths: ["/tmp/work/feature-a"],
+        fullyIdle: true
+      })}\n`,
+      "utf8"
+    );
+    const eFirstByte = payloadBuf.indexOf(0xc3);
+    assert.ok(eFirstByte > 0);
+    await new Promise<void>((resolve, reject) => {
+      const sock = net.createConnection({ path: cfg.socketPath });
+      sock.once("error", reject);
+      sock.once("connect", () => {
+        sock.write(payloadBuf.subarray(0, eFirstByte + 1));
+        setTimeout(() => {
+          sock.write(payloadBuf.subarray(eFirstByte + 1));
+        }, 15);
+      });
+      sock.on("data", (chunk) => {
+        const reply = JSON.parse(chunk.toString("utf8").trim()) as { decision?: string };
+        assert.equal(reply.decision, "scheduled");
+        sock.end();
+        resolve();
+      });
+    });
+
+    // Add a second conversation under same orcaSessionId, then cancel both via single turn_start
+    await processHookInput(
+      JSON.stringify({
+        hookEventName: "Stop",
+        conversationId: "conv-shared-2",
+        transcriptPath: tInclude,
+        workspacePaths: ["/tmp/work/feature-a"],
+        fullyIdle: true
+      }),
+      { socketPath: cfg.socketPath, env: { ORCA_AGENT_SESSION_ID: "sess-shared" } }
+    );
+    assert.equal(daemon.getPending().length, 2);
+
+    await processHookInput(
+      JSON.stringify({
+        hookEventName: "PreInvocation",
+        conversationId: "conv-utf8",
+        invocationNum: 0
+      }),
+      { socketPath: cfg.socketPath, env: { ORCA_AGENT_SESSION_ID: "sess-shared" } }
+    );
+    assert.equal(daemon.getPending().length, 0);
+
+    // Re-schedule conv-utf8 (deferred includeWorkspaces resolves to allowed-repo) and conv-race
+    await processHookInput(
+      JSON.stringify({
+        hookEventName: "Stop",
+        conversationId: "conv-utf8",
+        transcriptPath: tInclude,
+        workspacePaths: ["/tmp/work/feature-a"],
+        fullyIdle: true
+      }),
+      { socketPath: cfg.socketPath, env: { ORCA_AGENT_SESSION_ID: "sess-shared" } }
+    );
+    await processHookInput(
+      JSON.stringify({
+        hookEventName: "Stop",
+        conversationId: "conv-race",
+        transcriptPath: tRace,
+        workspacePaths: ["/tmp/work/feature-a"],
+        fullyIdle: true
+      }),
+      { socketPath: cfg.socketPath, env: { ORCA_AGENT_SESSION_ID: "sess-race" } }
+    );
+
+    nowMs += 65_000;
+    await daemon.processDueTimers();
+
+    // conv-utf8 should compact via resolved repo; conv-race should skip with transcript_advanced
+    assert.deepEqual(fakeOrca.sentCompacts, [
+      { kind: "chat", orcaSessionId: "sess-shared", terminalHandle: null }
+    ]);
+    const events = readEvents(cfg.eventsLogPath);
+    assert.equal(
+      events.find((e) => e.conversationId === "conv-race" && e.decision === "skipped")?.reason,
+      "transcript_advanced"
+    );
   });
 });

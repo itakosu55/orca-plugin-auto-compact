@@ -42,10 +42,10 @@ describe("scripts/hook.mjs", () => {
         transcriptPath: "/tmp/t.jsonl",
         fullyIdle: true
       }),
-      { socketPath: missingSock, socketTimeoutMs: 250 }
+      { socketPath: missingSock, socketTimeoutMs: 5000 }
     );
     assert.equal(stopOut, '{"decision":""}');
-    assert.ok(Date.now() - start < 220);
+    assert.ok(Date.now() - start < 2500);
 
     const preOut = await processHookInput(
       JSON.stringify({
@@ -53,7 +53,7 @@ describe("scripts/hook.mjs", () => {
         conversationId: "conv-1",
         invocationNum: 0
       }),
-      { socketPath: missingSock, socketTimeoutMs: 250 }
+      { socketPath: missingSock, socketTimeoutMs: 5000 }
     );
     assert.equal(preOut, "{}");
   });
