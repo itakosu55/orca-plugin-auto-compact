@@ -844,6 +844,7 @@ export class AutoCompactDaemon {
     const evaluation = evaluateTranscript(transcript, this.config, {
       fullyIdle,
       nowMs,
+      orcaSessionId,
       workspacePaths,
       requireKnownWorkspace: !orcaSessionId,
       deferUnmatchedInclude: Boolean(orcaSessionId),
@@ -1006,6 +1007,7 @@ export class AutoCompactDaemon {
     const initialEval = evaluateTranscript(transcript, this.config, {
       fullyIdle: item.fullyIdle,
       nowMs: preEvalNowMs,
+      orcaSessionId: item.orcaSessionId,
       workspacePaths: item.workspacePaths,
       requireKnownWorkspace: !item.orcaSessionId,
       deferUnmatchedInclude: Boolean(item.orcaSessionId),
@@ -1097,6 +1099,7 @@ export class AutoCompactDaemon {
     const postLookupEval = evaluateTranscript(latestTranscript, this.config, {
       fullyIdle: item.fullyIdle,
       nowMs: execNowMs,
+      orcaSessionId: item.orcaSessionId,
       workspace: resolvedWorkspace,
       repo: resolvedRepo,
       workspacePaths: item.workspacePaths,

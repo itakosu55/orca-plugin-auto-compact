@@ -151,6 +151,15 @@
         "placeholder": "[{\"name\":\"custom\",\"modelPattern\":\"^gemini-4-hydrogen\",\"minContextTokens\":150000,\"idleMinutes\":25,\"maxIdleMinutes\":40}]"
       },
       {
+        "key": "includeSessions",
+        "title": "Include Sessions",
+        "description": "Comma- or newline-separated Orca session IDs (with or without orca_session_id: prefix) to allow (empty allows all).",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "11111111-2222-3333-4444-555555555555\n66666666-7777-8888-9999-000000000000"
+      },
+      {
         "key": "includeWorkspaces",
         "title": "Include Workspaces",
         "description": "Comma- or newline-separated workspace names, repo names, or path prefixes to allow (empty allows all).",

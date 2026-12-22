@@ -615,4 +615,107 @@ describe("AutoCompactDaemon", () => {
       "transcript_advanced"
     );
   });
+
+  test("enforces includeSessions allowlist on Stop and on dynamic config tightening before fire", async () => {
+    const dir = makeTempDir();
+    let nowMs = Date.parse("2026-12-10T01:00:00.000Z");
+    const cfg = resolveConfigFromSettings(
+      {
+        dryRun: false,
+        neonIdleMinutes: 1,
+        neonMaxIdleMinutes: 10,
+        includeSessions: "orca_session_id:sess-keep\nsess-tighten",
+        stateDir: dir
+      },
+      { homeDir: dir, checkIntervalSeconds: 5 }
+    ).config;
+
+    const tKeep = makeTranscriptFile(dir, "keep.jsonl", { createdAtMs: nowMs });
+    const tSkip = makeTranscriptFile(dir, "skip.jsonl", { createdAtMs: nowMs });
+    const tTighten = makeTranscriptFile(dir, "tighten.jsonl", { createdAtMs: nowMs });
+    const fakeOrca = new FakeOrcaClient();
+    for (const id of ["sess-keep", "sess-skip", "sess-tighten"]) {
+      fakeOrca.states.set(id, {
+        found: true,
+        kind: "chat",
+        state: "done",
+        workspace: "shared-ws",
+        repo: null,
+        updatedAt: nowMs,
+        terminalHandle: null
+      });
+    }
+
+    const daemon = new AutoCompactDaemon({
+      config: cfg,
+      orcaClient: fakeOrca,
+      now: () => nowMs,
+      logger: () => {}
+    });
+    activeDaemons.push(daemon);
+    await daemon.start();
+
+    await processHookInput(
+      JSON.stringify({
+        hookEventName: "Stop",
+        conversationId: "conv-skip",
+        transcriptPath: tSkip,
+        fullyIdle: true
+      }),
+      { socketPath: cfg.socketPath, env: { ORCA_AGENT_SESSION_ID: "sess-skip" } }
+    );
+    await processHookInput(
+      JSON.stringify({
+        hookEventName: "Stop",
+        conversationId: "conv-keep",
+        transcriptPath: tKeep,
+        fullyIdle: true
+      }),
+      { socketPath: cfg.socketPath, env: { ORCA_AGENT_SESSION_ID: "sess-keep" } }
+    );
+    await processHookInput(
+      JSON.stringify({
+        hookEventName: "Stop",
+        conversationId: "conv-tighten",
+        transcriptPath: tTighten,
+        fullyIdle: true
+      }),
+      { socketPath: cfg.socketPath, env: { ORCA_AGENT_SESSION_ID: "sess-tighten" } }
+    );
+
+    assert.deepEqual(
+      daemon.getPending().map((p) => p.conversationId).sort(),
+      ["conv-keep", "conv-tighten"]
+    );
+
+    // Tighten includeSessions before fire: conv-tighten must be skipped and not compacted
+    daemon.updateConfig(
+      resolveConfigFromSettings(
+        {
+          dryRun: false,
+          neonIdleMinutes: 1,
+          neonMaxIdleMinutes: 10,
+          includeSessions: "sess-keep",
+          stateDir: dir
+        },
+        { homeDir: dir, checkIntervalSeconds: 5 }
+      ).config
+    );
+
+    nowMs += 65_000;
+    await daemon.processDueTimers();
+
+    assert.deepEqual(fakeOrca.sentCompacts, [
+      { kind: "chat", orcaSessionId: "sess-keep", terminalHandle: null }
+    ]);
+    const events = readEvents(cfg.eventsLogPath);
+    assert.equal(
+      events.find((e) => e.conversationId === "conv-skip" && e.decision === "skipped")?.reason,
+      "session_not_included"
+    );
+    assert.equal(
+      events.find((e) => e.conversationId === "conv-tighten" && e.decision === "skipped")?.reason,
+      "session_not_included"
+    );
+  });
 });

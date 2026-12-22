@@ -145,6 +145,42 @@ describe("evaluateTranscript", () => {
       assert.equal(notIncluded.reason, "workspace_not_included");
     }
 
+    const sessionCfg = makeConfig({
+      includeSessions: "orca_session_id:sess-allowed-1\nsess-allowed-2"
+    });
+    const sessionMatchedBare = evaluateTranscript(makeTranscript(), sessionCfg, {
+      fullyIdle: true,
+      nowMs: anchorMs + 25 * 60_000,
+      orcaSessionId: "sess-allowed-1"
+    });
+    assert.equal(sessionMatchedBare.action, "fire");
+
+    const sessionMatchedPrefixed = evaluateTranscript(makeTranscript(), sessionCfg, {
+      fullyIdle: true,
+      nowMs: anchorMs + 25 * 60_000,
+      orcaSessionId: "orca_session_id:sess-allowed-2"
+    });
+    assert.equal(sessionMatchedPrefixed.action, "fire");
+
+    const sessionRejected = evaluateTranscript(makeTranscript(), sessionCfg, {
+      fullyIdle: true,
+      nowMs: anchorMs + 25 * 60_000,
+      orcaSessionId: "sess-other"
+    });
+    assert.equal(sessionRejected.action, "skip");
+    if (sessionRejected.action === "skip") {
+      assert.equal(sessionRejected.reason, "session_not_included");
+    }
+
+    const sessionMissing = evaluateTranscript(makeTranscript(), sessionCfg, {
+      fullyIdle: true,
+      nowMs: anchorMs + 25 * 60_000
+    });
+    assert.equal(sessionMissing.action, "skip");
+    if (sessionMissing.action === "skip") {
+      assert.equal(sessionMissing.reason, "session_not_included");
+    }
+
     const deferredUnknown = evaluateTranscript(
       makeTranscript(),
       makeConfig({ includeWorkspaces: "allowed-repo" }),
