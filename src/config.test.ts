@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, assert, describe, test } from "orca/testing";
-import { parseWorkspaceList, resolveConfigFromSettings } from "./config.ts";
+import { parseSessionIdList, parseWorkspaceList, resolveConfigFromSettings } from "./config.ts";
 
 const tmpDirs: string[] = [];
 
@@ -38,6 +38,7 @@ describe("config", () => {
       path.join(homeDir, ".local", "state", "orca-plugin-auto-compact", "daemon.sock")
     );
     assert.equal(resolved.config.orcaCliCommand, "orca");
+    assert.deepEqual(resolved.config.includeSessions, []);
     assert.deepEqual(
       resolved.config.rules.map((r) => r.name),
       ["gemini-4-neon", "gemini-4-carbon"]
@@ -55,6 +56,7 @@ describe("config", () => {
         dryRun: false,
         language: "ja",
         stateDir: "~/custom-plugin-state",
+        includeSessions: "orca_session_id:sess-a, sess-b\nsess-a\norca_session_id:   ",
         includeWorkspaces: "repo-a, repo-b\nrepo-c",
         excludeWorkspaces: "secret-repo"
       },
@@ -69,6 +71,7 @@ describe("config", () => {
       resolved.config.socketPath,
       path.join(homeDir, "custom-plugin-state", "daemon.sock")
     );
+    assert.deepEqual(resolved.config.includeSessions, ["sess-a", "sess-b"]);
     assert.deepEqual(resolved.config.includeWorkspaces, ["repo-a", "repo-b", "repo-c"]);
     assert.deepEqual(resolved.config.excludeWorkspaces, ["secret-repo"]);
   });
@@ -107,5 +110,14 @@ describe("config", () => {
     assert.deepEqual(parseWorkspaceList(" a , b \n c , "), ["a", "b", "c"]);
     assert.deepEqual(parseWorkspaceList([" x ", "", "y"]), ["x", "y"]);
     assert.deepEqual(parseWorkspaceList(null), []);
+  });
+
+  test("parseSessionIdList normalizes orca_session_id prefix and deduplicates", () => {
+    assert.deepEqual(
+      parseSessionIdList(" orca_session_id:abc , def \n abc \n orca_session_id: \n"),
+      ["abc", "def"]
+    );
+    assert.deepEqual(parseSessionIdList(["orca_session_id:s1", "s1", "s2"]), ["s1", "s2"]);
+    assert.deepEqual(parseSessionIdList(null), []);
   });
 });

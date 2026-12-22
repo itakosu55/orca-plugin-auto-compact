@@ -11,6 +11,7 @@ export interface SessionCompactionState {
 export interface EvaluationContext {
   fullyIdle: boolean;
   nowMs: number;
+  orcaSessionId?: string | null;
   workspace?: string | null;
   repo?: string | null;
   workspacePaths?: string[];
@@ -29,6 +30,7 @@ export type SkipReason =
   | "already_compacted"
   | "already_compacted_in_state"
   | "already_dry_run_handled"
+  | "session_not_included"
   | "workspace_excluded"
   | "workspace_not_included"
   | "stale_past_ttl";
@@ -74,6 +76,46 @@ function matchesWorkspaceRule(
     }
   }
   return false;
+}
+
+function normalizeSessionId(id: string | null | undefined): string | null {
+  if (typeof id !== "string") {
+    return null;
+  }
+  const trimmed = id.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const bare = trimmed.startsWith("orca_session_id:")
+    ? trimmed.slice("orca_session_id:".length).trim()
+    : trimmed;
+  return bare.length > 0 ? bare : null;
+}
+
+export function checkSessionFilter(
+  ctx: Pick<EvaluationContext, "orcaSessionId">,
+  config: Pick<LoadedConfig, "includeSessions">
+): { allowed: true } | { allowed: false; reason: "session_not_included"; detail: string } {
+  if (config.includeSessions.length === 0) {
+    return { allowed: true };
+  }
+  const sessionId = normalizeSessionId(ctx.orcaSessionId);
+  if (!sessionId) {
+    return {
+      allowed: false,
+      reason: "session_not_included",
+      detail: "orcaSessionId unavailable while includeSessions is non-empty"
+    };
+  }
+  const included = config.includeSessions.some((entry) => normalizeSessionId(entry) === sessionId);
+  if (!included) {
+    return {
+      allowed: false,
+      reason: "session_not_included",
+      detail: `orcaSessionId (${sessionId}) not in includeSessions`
+    };
+  }
+  return { allowed: true };
 }
 
 export function checkWorkspaceFilter(
@@ -219,6 +261,16 @@ export function evaluateTranscript(
         matchedRule
       };
     }
+  }
+
+  const sessionCheck = checkSessionFilter(ctx, config);
+  if (!sessionCheck.allowed) {
+    return {
+      action: "skip",
+      reason: sessionCheck.reason,
+      detail: sessionCheck.detail,
+      matchedRule
+    };
   }
 
   const wsCheck = checkWorkspaceFilter(ctx, config);

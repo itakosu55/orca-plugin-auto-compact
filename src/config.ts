@@ -19,6 +19,7 @@ export interface AutoCompactConfig {
   eventsLogPath: string;
   orcaCliCommand: string;
   rules: RuleConfig[];
+  includeSessions: string[];
   excludeWorkspaces: string[];
   includeWorkspaces: string[];
 }
@@ -40,6 +41,7 @@ export interface PluginSettingsInput {
   carbonIdleMinutes?: unknown;
   carbonMaxIdleMinutes?: unknown;
   customRulesJson?: unknown;
+  includeSessions?: unknown;
   includeWorkspaces?: unknown;
   excludeWorkspaces?: unknown;
   notifyOnCompact?: unknown;
@@ -123,6 +125,21 @@ export function parseWorkspaceList(raw: unknown): string[] {
     .split(/[\n,]/)
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
+}
+
+export function parseSessionIdList(raw: unknown): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of parseWorkspaceList(raw)) {
+    const bare = entry.startsWith("orca_session_id:")
+      ? entry.slice("orca_session_id:".length).trim()
+      : entry;
+    if (bare.length > 0 && !seen.has(bare)) {
+      seen.add(bare);
+      result.push(bare);
+    }
+  }
+  return result;
 }
 
 function compileRule(raw: unknown, index: number): CompiledRule {
@@ -271,6 +288,7 @@ export function resolveConfigFromSettings(
   const compiledRules = [...customParsed.rules, ...builtInCompiled];
   const rules: RuleConfig[] = compiledRules.map(({ regex: _regex, ...rule }) => rule);
 
+  const includeSessions = parseSessionIdList(rawSettings.includeSessions);
   const includeWorkspaces = parseWorkspaceList(rawSettings.includeWorkspaces);
   const excludeWorkspaces = parseWorkspaceList(rawSettings.excludeWorkspaces);
 
@@ -296,6 +314,7 @@ export function resolveConfigFromSettings(
       orcaCliCommand: rawCli,
       rules,
       compiledRules,
+      includeSessions,
       excludeWorkspaces,
       includeWorkspaces,
       configPath: stateDir
